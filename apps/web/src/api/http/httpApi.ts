@@ -191,6 +191,7 @@ export const httpApi: ApiClient = {
   changeServerMask: (id, sni, keepLegacy) => req<{ ok: boolean; unchanged?: boolean; sni: string; links?: number }>('POST', `/api/admin/servers/${id}/mask`, { sni, keepLegacy }),
   disableLegacyMask: (id, sni) => req<Ok>('POST', `/api/admin/servers/${id}/mask/disable-legacy`, { sni }),
   hardenServerSsh: (id, privateKey) => req<{ ok: boolean; publicKey?: string }>('POST', `/api/admin/servers/${id}/harden-ssh`, { privateKey }),
+  generateSshKey: (label) => req<{ privateKey: string; publicKey: string }>('POST', '/api/admin/ssh-keygen', { label }),
 
   saveTelegram: (input: SaveTelegramInput) => req<TelegramSettings>('PUT', '/api/admin/telegram', input),
   testTelegram: (token) => req<TestTelegramResult>('POST', '/api/admin/telegram/test', { token }),

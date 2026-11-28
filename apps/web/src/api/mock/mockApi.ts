@@ -606,6 +606,13 @@ export const mockApi: ApiClient = {
     if (s) s.sshKeyAuth = true;
     return { ok: true, publicKey: 'ssh-ed25519 AAAA...demo novpn-panel' };
   },
+  async generateSshKey(_label: string) {
+    await wait(200);
+    return {
+      privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nДЕМО-КЛЮЧ — В ДЕМО-РЕЖИМЕ НАСТОЯЩИЙ НЕ СОЗДАЁТСЯ\n-----END OPENSSH PRIVATE KEY-----\n',
+      publicKey: 'ssh-ed25519 AAAA...demo novpn-demo',
+    };
+  },
 
   async saveTelegram(input: SaveTelegramInput): Promise<TelegramSettings> {
     await wait(350);

@@ -547,6 +547,17 @@ openp 8081 tcp
 echo INSTALL_DONE`;
 }
 
+/** Новый SSH-ключ для перевода сервера на вход по ключу (28.11.2026): ed25519 в формате
+ *  OpenSSH — годится и для `ssh -i`, и для панели. Подпись ключа — только латиница
+ *  (novpn-<имя>-<дата>): кириллица и пробелы в комментарии ломают часть клиентов. */
+export function generateSshKey(label: string): { privateKey: string; publicKey: string } {
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'server';
+  const comment = `novpn-${slug}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
+  const k = ssh2.utils.generateKeyPairSync('ed25519', { comment });
+  const privateKey = k.private.replace(/\r\n/g, '\n').replace(/\n*$/, '\n');
+  return { privateKey, publicKey: k.public.trim() };
+}
+
 /** Безопасный перевод сервера на вход по SSH-КЛЮЧУ (key-only). Строго по порядку:
  *  1) ставим публичный ключ в authorized_keys ПАРОЛЕМ; 2) делаем НОВЫЙ тест-вход этим
  *  ключом; 3) только при успехе сохраняем ключ в БД и отключаем PasswordAuthentication.

@@ -325,6 +325,8 @@ export interface ApiClient {
   changeServerMask(id: string, sni: string, keepLegacy: boolean): Promise<{ ok: boolean; unchanged?: boolean; sni: string; links?: number }>;
   disableLegacyMask(id: string, sni: string): Promise<Ok>;
   hardenServerSsh(id: string, privateKey: string): Promise<{ ok: boolean; publicKey?: string }>;
+  /** Новый SSH-ключ ed25519 (OpenSSH) для перевода сервера на вход по ключу; на сервере ничего не меняет. */
+  generateSshKey(label: string): Promise<{ privateKey: string; publicKey: string }>;
   /** Защита SSH: блокировка подбора пароля и (по желанию) вход только с адресов. */
   setSshGuard(id: string, spec: { bruteforce: boolean; allow: string[] }): Promise<{ ok: boolean; panelIp: string | null; server: Server }>;
 

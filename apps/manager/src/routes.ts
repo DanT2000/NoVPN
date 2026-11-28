@@ -16,7 +16,7 @@ import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules
 import type { ProxyFallback, GroupRules, GroupApplyPreview, Server } from '@novpn/shared';
 import { config } from './config.js';
 import { requireAdmin, requireUserOrAdmin } from './middleware/auth.js';
-import { sshHasSshAccess, sshCreateXray, sshCreateAwg, sshRevokeXray, sshRevokeAwg, sshRevokeProxyUser, sshInstallProxies, sshInstallServer, sshUninstallServer, sshResyncDevices, sshProbe, sshReadAwgParams, genAwgParams, sshSetXraySni, sshPickPort, sshSetPortAlias, pickAwgParams, sshIsPortFree, sshHardenToKey, sshInstallSpeedtest, sshApplySpeedtestAllow, sshRemoveSpeedtest, sshPeerIp, sshSelfSpeedtest, isAllowEntry, REALITY_SNI } from './services/sshServer.js';
+import { sshHasSshAccess, sshCreateXray, sshCreateAwg, sshRevokeXray, sshRevokeAwg, sshRevokeProxyUser, sshInstallProxies, sshInstallServer, sshUninstallServer, sshResyncDevices, sshProbe, sshReadAwgParams, genAwgParams, sshSetXraySni, sshPickPort, sshSetPortAlias, pickAwgParams, sshIsPortFree, sshHardenToKey, generateSshKey, sshInstallSpeedtest, sshApplySpeedtestAllow, sshRemoveSpeedtest, sshPeerIp, sshSelfSpeedtest, isAllowEntry, REALITY_SNI } from './services/sshServer.js';
 import type { AwgParams } from './services/sshServer.js';
 import { ensureXrayOnAllowedServers } from './services/issue.js';
 import { sshApplyXrayMask, isValidMask, sshVerifyInstall, formatInstallCheck, sshRemoveOwnXray, sshAddProxyUser, sshApplySshGuard, sshApplyRuGuard, formatRuGuard, ruGuardEligible, type RuGuardResult } from './services/sshServer.js';
@@ -2701,6 +2701,14 @@ router.post('/api/admin/servers/:id/harden-ssh', requireAdmin, async (req, res) 
   } catch (e) {
     res.status(400).json(err('server', e instanceof Error ? e.message : 'Не удалось перевести на ключ.'));
   }
+});
+
+// Новый SSH-ключ для перевода сервера с пароля на ключ: панель создаёт пару, админ сохраняет
+// приватный ключ себе (менеджер паролей или файл) и отдаёт его в harden-ssh. Сама выдача
+// ничего на сервере не меняет; ключ нигде не хранится, пока его не примет harden-ssh.
+router.post('/api/admin/ssh-keygen', requireAdmin, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(generateSshKey(String(req.body?.label ?? '')));
 });
 
 // Отключить legacy-порт (после отключения старые конфиги через него перестанут работать).

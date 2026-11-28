@@ -7,7 +7,7 @@ import { PROTOCOL_LABELS } from '@novpn/shared';
 import { useApp } from '../store/AppStore';
 import { api } from '../api';
 import type { ServerProxyConfig, EndpointConfigView } from '../api/types';
-import { copyText } from '../lib/clipboard';
+import { copyText, downloadText } from '../lib/clipboard';
 import { Chip, Dot, EmptyState, Field, ScreenHeader, Toggle } from '../components/ui';
 import { serverAgentView, serverEndpointView } from '../lib/status';
 import { gb, plural, rel } from '../lib/format';
@@ -414,57 +414,134 @@ function InstallCheckView({ server, disabled }: { server: Server; disabled: bool
   );
 }
 
+/** Имя файла ключа: латиница из имени сервера (как подпись ключа), иначе «server». */
+const keyFileName = (serverName: string): string =>
+  `novpn-${serverName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'server'}_ed25519`;
+
+/* Перевод сервера с пароля на SSH-ключ (28.11.2026). Ключ — свой (вставить) или созданный
+   панелью: его сохраняют себе — копией в менеджер паролей или файлом. Для созданного ключа
+   кнопка перевода доступна только после «Я сохранил ключ»: пароль будет отключён, и без
+   ключа самому на сервер уже не войти (панель войдёт — у неё копия). */
 function SshHardenPanel({ server }: { server: Server }) {
   const { showToast, reload } = useApp();
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [pub, setPub] = useState('');
+  const [generated, setGenerated] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState<'gen' | 'apply' | null>(null);
+
+  const reset = () => {
+    setOpen(false);
+    setKey('');
+    setPub('');
+    setGenerated(false);
+    setSaved(false);
+  };
 
   if (server.sshKeyAuth) {
     return (
       <div className="field" style={{ borderTop: '1px solid var(--border-inner)', paddingTop: 12 }}>
         <span className="field-label">SSH-доступ</span>
-        <div className="body small" style={{ color: 'var(--ok-fg, #2a9d3c)' }}>✓ Вход по ключу включён, парольная аутентификация отключена.</div>
+        <div className="body small" style={{ color: 'var(--ok-fg, #2a9d3c)' }}>✓ Вход только по ключу, вход по паролю отключён.</div>
       </div>
     );
   }
   return (
     <div className="field" style={{ borderTop: '1px solid var(--border-inner)', paddingTop: 12 }}>
-      <span className="field-label">SSH-доступ (вход по ключу)</span>
+      <span className="field-label">SSH-доступ: перейти с пароля на ключ</span>
       <div className="body small muted" style={{ marginBottom: 8 }}>
-        Перевод на вход <b>только по ключу</b>: панель поставит публичный ключ, сделает тест-вход
-        и <b>только при успехе</b> отключит пароль. Если тест не пройдёт — пароль останется, ничего
-        не сломается. Приватный ключ шифруется и наружу не отдаётся.
+        Вход по паролю <b>отключится</b> — на сервер можно будет войти <b>только по SSH-ключу</b>: и панели,
+        и вам. Так безопаснее: подобрать или подсмотреть пароль будет нечем. Панель поставит ключ на сервер,
+        проверит вход им и <b>только при успехе</b> отключит пароль; если проверка не пройдёт — пароль
+        останется, ничего не сломается.
       </div>
       {!open ? (
-        <button className="btn btn-outline btn-sm" onClick={() => setOpen(true)}>Перевести на вход по ключу</button>
+        <button className="btn btn-outline btn-sm" onClick={() => setOpen(true)}>Перейти на вход по ключу</button>
       ) : (
         <>
-          <Field label="Приватный SSH-ключ (OpenSSH/PEM)" hint="Вставьте содержимое приватного ключа целиком. Публичный ключ панель выведет сама.">
-            <textarea className="textarea mono" style={{ minHeight: 120, fontSize: 12 }} spellCheck={false} placeholder={'-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----'} value={key} onChange={(e) => setKey(e.target.value)} />
+          <Field
+            label="Приватный SSH-ключ"
+            hint={generated ? 'Ключ создан панелью. Сохраните его себе — без него вы сами на сервер больше не войдёте.' : 'Вставьте свой приватный ключ целиком (OpenSSH или PEM) — или создайте новый кнопкой ниже.'}
+          >
+            <textarea
+              className="textarea mono"
+              style={{ minHeight: 120, fontSize: 12 }}
+              spellCheck={false}
+              placeholder={'-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----'}
+              value={key}
+              onChange={(e) => {
+                setKey(e.target.value);
+                setGenerated(false);
+                setSaved(false);
+                setPub('');
+              }}
+            />
           </Field>
-          <div className="row" style={{ gap: 8, marginTop: 8 }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+            <button
+              className="btn btn-outline btn-sm"
+              disabled={busy !== null}
+              onClick={async () => {
+                setBusy('gen');
+                try {
+                  const k = await api.generateSshKey(server.name);
+                  setKey(k.privateKey);
+                  setPub(k.publicKey);
+                  setGenerated(true);
+                  setSaved(false);
+                } catch (e) {
+                  showToast(e instanceof Error ? e.message : 'Не удалось создать ключ');
+                } finally {
+                  setBusy(null);
+                }
+              }}
+            >
+              {busy === 'gen' ? 'Создаём…' : key.trim() ? '🔑 Создать другой ключ' : '🔑 Создать ключ'}
+            </button>
+            {key.trim() ? (
+              <>
+                <button className="btn btn-outline btn-sm" onClick={async () => showToast((await copyText(key)) ? 'Ключ скопирован — вставьте его в менеджер паролей' : 'Не удалось скопировать')}>
+                  Скопировать
+                </button>
+                <button className="btn btn-outline btn-sm" onClick={() => downloadText(keyFileName(server.name), key.endsWith('\n') ? key : `${key}\n`, 'application/octet-stream')}>
+                  ⬇ Скачать файл
+                </button>
+              </>
+            ) : null}
+          </div>
+          {pub ? (
+            <div className="body small muted" style={{ marginTop: 8, wordBreak: 'break-all' }}>
+              Публичная часть (её можно показывать, например добавить в панель хостера): <span className="mono">{pub}</span>
+            </div>
+          ) : null}
+          {generated ? (
+            <label className="row body small" style={{ gap: 8, marginTop: 10, alignItems: 'center', cursor: 'pointer' }}>
+              <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
+              Я сохранил ключ (скопировал в менеджер паролей или скачал файл)
+            </label>
+          ) : null}
+          <div className="row" style={{ gap: 8, marginTop: 10 }}>
             <button
               className="btn btn-secondary btn-sm"
-              disabled={busy || !key.trim()}
+              disabled={busy !== null || !key.trim() || (generated && !saved)}
               onClick={async () => {
-                setBusy(true);
+                setBusy('apply');
                 try {
                   await api.hardenServerSsh(server.id, key.trim());
-                  showToast('Готово: вход по ключу включён, пароль отключён');
-                  setOpen(false);
-                  setKey('');
+                  showToast('Готово: вход только по ключу, вход по паролю отключён');
+                  reset();
                   await reload();
                 } catch (e) {
                   showToast(e instanceof Error ? e.message : 'Не удалось перевести на ключ');
                 } finally {
-                  setBusy(false);
+                  setBusy(null);
                 }
               }}
             >
-              {busy ? 'Проверяем ключ…' : 'Проверить и включить'}
+              {busy === 'apply' ? 'Проверяем ключ…' : 'Проверить и отключить пароль'}
             </button>
-            <button className="btn btn-outline btn-sm" onClick={() => { setOpen(false); setKey(''); }}>Отмена</button>
+            <button className="btn btn-outline btn-sm" onClick={reset}>Отмена</button>
           </div>
         </>
       )}
