@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.40",
+  "version": "0.3.41",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "1fe23376875a0dc8135244b2498d579531d4256a1e4e7ae684c200d7ab882e76",
-  "signature": "1ZOk0JMKpeeoIB88Qo/az8gEAMogRUQ+KYlmeaVZe5ZzV8bTPtbcDroRkMXdmIhSEIaEXjSSV6VkrD4D+bEoAA==",
-  "sizeBytes": 19865992,
-  "notes": "Смена сервера срабатывает сразу, без переподключения. В «Полном VPN» российские сайты открываются напрямую. Если подключению мешает зависший прежний движок NoVPN, приложение освобождает порт само — перезагружать компьютер больше не нужно. Журнал подключения уходит на вашу панель, чтобы быстрее разбираться с проблемами."
+  "sha256": "34daecf6980643c5b5c02d8eb0120c15f1f0583b11b6c305e525d90adbf28f51",
+  "signature": "QHKMZmiDlMuq3L2GGC841b9MMsSOq0eH9WSdNzjUXqO3GDTAh8299OEyGOuo2DWz8IzGl9Ojf3j8JWN2WalPDw==",
+  "sizeBytes": 19862576,
+  "notes": "VPN на компьютере с несколькими пользователями Windows: если NoVPN включён у другого пользователя, VPN переходит к тому, кто сейчас за компьютером, вместо ошибки «порт занят». Движку даётся больше времени на запуск на нагруженном компьютере. Журнал прошлого запуска движка сохраняется для разбора сбоев."
 }
