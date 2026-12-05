@@ -1033,7 +1033,9 @@ router.get('/api/public/resolve', (req, res) => {
   if (bad) return res.status(403).json(err(bad.type, bad.message));
   const subToken = repo.getSubToken(u.id);
   if (!subToken) return res.status(404).json(err('not_found', 'Подписка ещё не выдана.'));
-  const origin = reqOrigin(req);
+  // Как у всех выдаваемых ссылок: домен из настроек главнее, публичный адрес — только https
+  // (иначе приложение сохраняло http://-подписку, и Android её не пускал).
+  const origin = repo.publicBaseUrl(reqOrigin(req));
   res.json({
     sub: `${origin}/sub/${subToken}`,
     full: `${origin}/sub/${subToken}/full`,

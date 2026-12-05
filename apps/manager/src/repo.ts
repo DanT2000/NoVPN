@@ -2350,9 +2350,27 @@ export function publicBaseUrl(fallbackOrigin?: string): string {
   // (request origin), и только в последнюю очередь PUBLIC_URL из окружения (в деве
   // это localhost) — иначе выданные ссылки молча вели бы на localhost.
   const fo = (fallbackOrigin || '').trim().replace(/\/+$/, '');
-  if (fo) return /^https?:\/\//i.test(fo) ? fo : `https://${fo}`;
+  if (fo) return /^https?:\/\//i.test(fo) ? upgradePublicHttp(fo) : `https://${fo}`;
   const envUrl = (config.publicUrl || '').trim().replace(/\/+$/, '');
   return envUrl ? (/^https?:\/\//i.test(envUrl) ? envUrl : `https://${envUrl}`) : '';
+}
+
+/** Адрес, который не бывает за публичным TLS: localhost и *.localhost, частные и петлевые
+ *  IP, голый IP вообще (сертификата на него обычно нет), *.local / *.lan / *.test и т. п. */
+function isLocalOrIpHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  if (/^[0-9.]+$/.test(h) || h.includes(':')) return true; // IPv4 / IPv6
+  return /\.(local|lan|home|internal|test|intranet)$/.test(h) || !h.includes('.');
+}
+
+/** Автоматически определённый адрес (заголовки прокси) с публичным доменом — всегда https.
+ *  06.12.2026: прокси перед панелью Роберта передавал X-Forwarded-Proto «http», панель
+ *  выдавала http://-ссылку, а Android открытый HTTP не пускает («CLEARTEXT … not permitted»).
+ *  Наружу панель всё равно доступна только по https (http отвечает 301 на https). */
+function upgradePublicHttp(origin: string): string {
+  const m = /^http:\/\/([^/]+)$/i.exec(origin);
+  return m && !isLocalOrIpHost(m[1]!) ? `https://${m[1]}` : origin;
 }
 
 export function subscriptionUrl(userId: string, fallbackOrigin?: string): string | null {
