@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.42",
+  "version": "0.3.43",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "415ad1677832dca09f36fbf23d54ff5ac0df3284d942d11bcaa4a1439dfdd65c",
-  "signature": "tGWfkvdDHTPqvPgUQN/n8xUNi01KxukvfnThY4zeMHKhUGqDBuAUuyjyugR+mS7NJ1e2etfHmw13ssk2mKjzCw==",
-  "sizeBytes": 19877312,
-  "notes": "Блокировка интернета при обрыве: в Настройках → «При обрыве связи с сервером» можно включить, чтобы при потере связи с сервером закрывался весь интернет, кроме локальной сети, — трафик не уйдёт мимо VPN. Там же можно выключить автоматическое переключение на другой сервер. Не работает вместе с zapret и GoodbyeDPI — приложение об этом предупредит. Сервисы вокруг Claude (claude.com, Stripe, Intercom, Sentry, Datadog) теперь идут через VPN."
+  "sha256": "89696363ede83618dabbadcd490b1ef327d874a37a1235f650b6bdde7be87a7f",
+  "signature": "D7FLUksaCh0y8gJkNWvE9klRMLx4q6kOfGFS6+Dt/wxx3o0CYLwdNOeLsozXoayX1925bNzcMo+JJMov2Q5VAQ==",
+  "sizeBytes": 19888558,
+  "notes": "Claude и Claude Code — в списке приложений: если они стоят на компьютере, весь их трафик идёт через VPN. Новые пункты каталога теперь появляются и у тех, кто уже настроил NoVPN; удалённые вами приложения не возвращаются."
 }
