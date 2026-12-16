@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.41",
+  "version": "0.3.42",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "34daecf6980643c5b5c02d8eb0120c15f1f0583b11b6c305e525d90adbf28f51",
-  "signature": "QHKMZmiDlMuq3L2GGC841b9MMsSOq0eH9WSdNzjUXqO3GDTAh8299OEyGOuo2DWz8IzGl9Ojf3j8JWN2WalPDw==",
-  "sizeBytes": 19862576,
-  "notes": "VPN на компьютере с несколькими пользователями Windows: если NoVPN включён у другого пользователя, VPN переходит к тому, кто сейчас за компьютером, вместо ошибки «порт занят». Движку даётся больше времени на запуск на нагруженном компьютере. Журнал прошлого запуска движка сохраняется для разбора сбоев."
+  "sha256": "415ad1677832dca09f36fbf23d54ff5ac0df3284d942d11bcaa4a1439dfdd65c",
+  "signature": "tGWfkvdDHTPqvPgUQN/n8xUNi01KxukvfnThY4zeMHKhUGqDBuAUuyjyugR+mS7NJ1e2etfHmw13ssk2mKjzCw==",
+  "sizeBytes": 19877312,
+  "notes": "Блокировка интернета при обрыве: в Настройках → «При обрыве связи с сервером» можно включить, чтобы при потере связи с сервером закрывался весь интернет, кроме локальной сети, — трафик не уйдёт мимо VPN. Там же можно выключить автоматическое переключение на другой сервер. Не работает вместе с zapret и GoodbyeDPI — приложение об этом предупредит. Сервисы вокруг Claude (claude.com, Stripe, Intercom, Sentry, Datadog) теперь идут через VPN."
 }
