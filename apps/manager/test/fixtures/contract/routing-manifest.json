@@ -4,8 +4,8 @@
     {
       "name": "upstream",
       "version": 2,
-      "sha256": "a2a4d9b7e8288ba7b513464655904f0d30cdfff0b2d1cc7f37da809dbd9ded01",
-      "bytes": 1218,
+      "sha256": "7a30e2b23bebf32e93c760326bb8dc1b23328adf0f2e4f968a4b9dfc31725305",
+      "bytes": 1502,
       "updatedAt": "2026-08-28T00:00:00.000Z",
       "url": "https://panel.example/routing/upstream.json"
     },
@@ -20,16 +20,16 @@
     {
       "name": "geosite",
       "version": 1,
-      "sha256": "73ae5a3631ce91e1014a34ed7248e85727521465d5771a9bc43a279cf2f2df4b",
-      "bytes": 765,
+      "sha256": "3d62712f28e63c05c3695c8d7b94f349db76119a50193e34f5c1b0649471dd62",
+      "bytes": 980,
       "updatedAt": "2026-08-28T00:00:00.000Z",
       "url": "https://panel.example/routing/autoroute/geosite.dat"
     },
     {
       "name": "geoip",
       "version": 1,
-      "sha256": "e567c71f656cce215849a46d9d2459b507b51c6c022ee8ab72949a5a4b0b3696",
-      "bytes": 266,
+      "sha256": "88115dd45ab2e9733cfc6a398cf54f858d1b8dad644a58c15342bfcf6519d65d",
+      "bytes": 298,
       "updatedAt": "2026-08-28T00:00:00.000Z",
       "url": "https://panel.example/routing/autoroute/geoip.dat"
     }
