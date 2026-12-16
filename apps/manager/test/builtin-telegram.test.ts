@@ -15,7 +15,7 @@ process.env.DATABASE_PATH = path.join(tmp, 'database.sqlite');
 process.env.ENCRYPTION_KEY = '0'.repeat(64);
 process.env.SESSION_SECRET = 'test';
 
-const { TELEGRAM_CIDRS, TELEGRAM_DOMAINS, OPENAI_DOMAINS, DIRECT_DOMAINS, builtinRules } = await import('../src/lib/builtinRoutes.js');
+const { TELEGRAM_CIDRS, TELEGRAM_DOMAINS, OPENAI_DOMAINS, CLAUDE_DOMAINS, DIRECT_DOMAINS, builtinRules } = await import('../src/lib/builtinRoutes.js');
 const { parseRuleLine } = await import('../src/lib/routingRules.js');
 const repo = await import('../src/repo.js');
 const { db } = await import('../src/db.js');
@@ -47,6 +47,21 @@ test('ChatGPT: добиваем пробелы, но общую капчу Cloud
   // у российских сайтов, которые идут напрямую.
   assert.ok(!OPENAI_DOMAINS.includes('challenges.cloudflare.com'));
   assert.ok(builtinRules().some((r) => r.kind === 'domain' && r.value === 'openai.org'));
+});
+
+test('Claude: свой слой поверх внешних списков, с найденными по журналу пробелами', () => {
+  const rules = builtinRules();
+  for (const d of ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'datadoghq.com', 'stripe.com', 'intercomcdn.com']) {
+    assert.ok(CLAUDE_DOMAINS.includes(d), `${d} потерян`);
+    assert.equal(rules.find((r) => r.kind === 'domain' && r.value === d)!.action, 'vpn');
+  }
+  // Голые адреса Anthropic — тоже через VPN, и подсети по-прежнему впереди доменов.
+  assert.equal(rules.find((r) => r.value === '160.79.104.0/23')!.action, 'vpn');
+  const firstDomain = rules.findIndex((r) => r.kind === 'domain');
+  assert.ok(rules.slice(0, firstDomain).every((r) => r.kind === 'ip'));
+  assert.ok(!CLAUDE_DOMAINS.includes('challenges.cloudflare.com'));
+  // Ничего из Claude не пересекается с «напрямую».
+  assert.ok(!CLAUDE_DOMAINS.some((d) => DIRECT_DOMAINS.includes(d)));
 });
 
 // Внешние списки заворачивают в VPN только ЧАСТЬ GitHub (api.github.com и Copilot),

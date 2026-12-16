@@ -86,6 +86,35 @@ export const OPENAI_DOMAINS: string[] = [
   'copilot-telemetry.githubusercontent.com',
 ];
 
+/** Claude и Claude Code (Anthropic): сервис из России не работает, и ВСЁ его хозяйство
+ *  обязано идти через туннель — независимо от того, что сегодня лежит во внешних
+ *  списках (владелец 16.12.2026: «свои добавим поверх»). Основные домены во внешней
+ *  базе есть, но база меняется без нас; здесь — гарантия, плюс пробелы, найденные по
+ *  журналу движка: телеметрия Claude Code (`http-intake.logs.us5.datadoghq.com`)
+ *  уходила напрямую, а оплата и поддержка в базе покрыты лишь отдельными хостами
+ *  (`buy.stripe.com`, `downloads.intercomcdn.com`).
+ *  `challenges.cloudflare.com` и здесь НЕ добавляем — см. OPENAI_DOMAINS. */
+export const CLAUDE_DOMAINS: string[] = [
+  'anthropic.com',
+  'claude.ai',
+  'claude.com',
+  'claude.site',
+  'claudeusercontent.com',
+  'clau.de',
+  // Телеметрия и ошибки Claude Code / Claude Desktop.
+  'datadoghq.com',
+  'sentry.io',
+  // Оплата подписки и чат поддержки.
+  'stripe.com',
+  'stripe.network',
+  'intercom.io',
+  'intercomcdn.com',
+];
+
+/** Подсети Anthropic (AS399358): Claude Code ходит и по голому адресу, без имени, —
+ *  доменное правило такой запрос не видит. */
+export const CLAUDE_CIDRS: string[] = ['160.79.104.0/23', '2607:6bc0::/48'];
+
 /** Домены, которые обязаны идти НАПРЯМУЮ, даже если внешний список считает иначе.
  *
  *  GitHub. Внешние списки заворачивают в VPN только ЧАСТЬ его хозяйства
@@ -122,8 +151,10 @@ export interface BuiltinRule extends ParsedRule {
 export function builtinRules(): BuiltinRule[] {
   return [
     ...TELEGRAM_CIDRS.map((v) => ({ kind: 'ip' as const, value: v, action: 'vpn' as const })),
+    ...CLAUDE_CIDRS.map((v) => ({ kind: 'ip' as const, value: v, action: 'vpn' as const })),
     ...TELEGRAM_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'vpn' as const })),
     ...OPENAI_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'vpn' as const })),
+    ...CLAUDE_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'vpn' as const })),
     ...DIRECT_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'direct' as const })),
   ];
 }

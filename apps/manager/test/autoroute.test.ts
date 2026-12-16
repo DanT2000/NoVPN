@@ -232,7 +232,7 @@ test('subscriptionRules: только action=vpn, префиксы Xray, CIDR о
   const fromSources = sub.domains.filter((d) => !BUILTIN_VALUES.has(d.replace(/^\w+:/, '')));
   assert.deepEqual(fromSources.sort(), ['domain:blocked.ru', 'full:exact.ru']);
   assert.deepEqual(
-    sub.ips.filter((i) => !TELEGRAM_CIDRS.includes(i)),
+    sub.ips.filter((i) => !BUILTIN_VALUES.has(i)),
     ['10.0.0.0/8'],
   );
   assert.equal(sub.truncated, false);
