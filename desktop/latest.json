@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.43",
+  "version": "0.3.44",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "89696363ede83618dabbadcd490b1ef327d874a37a1235f650b6bdde7be87a7f",
-  "signature": "D7FLUksaCh0y8gJkNWvE9klRMLx4q6kOfGFS6+Dt/wxx3o0CYLwdNOeLsozXoayX1925bNzcMo+JJMov2Q5VAQ==",
-  "sizeBytes": 19888558,
-  "notes": "Claude и Claude Code — в списке приложений: если они стоят на компьютере, весь их трафик идёт через VPN. Новые пункты каталога теперь появляются и у тех, кто уже настроил NoVPN; удалённые вами приложения не возвращаются."
+  "sha256": "d184ad2e2e8c1cd4387d49b1dfb484f9ed07dd45b6da3b3c9117673694351685",
+  "signature": "CtO3uui4tUMZTtTZPWSiZ/nBao71YD3Eniu4cFQtpWMX07OtQBlVu/pUDAoxAjjbtFqyA9JX7CpL4YTDdDhqDw==",
+  "sizeBytes": 19893548,
+  "notes": "Блокировка интернета при обрыве — как в Amnezia: закрывает интернет, только пока VPN включён и связь с сервером пропала (или программа упала). После перезагрузки компьютера интернет есть сразу, ещё до запуска NoVPN. Переключатель блокировки теперь срабатывает и в режиме «Прокси» — сам переводит в TUN."
 }
