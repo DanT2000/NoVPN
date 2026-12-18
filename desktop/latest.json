@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.45",
+  "version": "0.3.46",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "5d11bbb873d46b569ba0cd7faa1dc360e7b5a24888e82cc294addd9b68f76641",
-  "signature": "Bp0e2RkGobPgc2bQSkesmDVh+um0XHvxd36x4noK+UMDv00F4HjTDMccFCiIJ9gSki5+4+RaW0cIB38eOjflBw==",
-  "sizeBytes": 19893523,
-  "notes": "Строгий режим блокировки: по желанию интернет только через VPN — всегда, даже после «Отключить» и при включении компьютера, пока VPN не подключится. Включается в настройках под «Блокировкой интернета при обрыве», выключается там же или кнопкой на главном экране. Локальная сеть работает всегда."
+  "sha256": "7316a1f2017ce1d095ee3636c67daafca56b1263483f99cb46dec026730063f0",
+  "signature": "fcP/gU9ItO1CJCm+L3mjW7FWvq7cgAvl8aGLvAaH+lYB6X79WzH/qXZ7SCfEfooy/cIU9CFSxy7MmZc3PS3QCA==",
+  "sizeBytes": 19892057,
+  "notes": "Блокировка при обрыве: когда связь с сервером возвращается, интернет открывается сам за 2–3 секунды на том же сервере (раньше — до 12 секунд и дольше). Проверка сервера стала терпимее к коротким потерям связи — меньше ложных блокировок."
 }
