@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.46",
+  "version": "0.3.47",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "7316a1f2017ce1d095ee3636c67daafca56b1263483f99cb46dec026730063f0",
-  "signature": "fcP/gU9ItO1CJCm+L3mjW7FWvq7cgAvl8aGLvAaH+lYB6X79WzH/qXZ7SCfEfooy/cIU9CFSxy7MmZc3PS3QCA==",
-  "sizeBytes": 19892057,
-  "notes": "Блокировка при обрыве: когда связь с сервером возвращается, интернет открывается сам за 2–3 секунды на том же сервере (раньше — до 12 секунд и дольше). Проверка сервера стала терпимее к коротким потерям связи — меньше ложных блокировок."
+  "sha256": "f3019a7defa92590c1ac3c009c8ace23feaf42c91326e08a1970b4be0db4ebd9",
+  "signature": "iqPd6o2zLXs1U4pqoRNldqp4XTvBWStBr6TzPv+q/SzNU3S1IAQo2727qVshVxqtoUkrUMD/370aQygJd4S7Dg==",
+  "sizeBytes": 19901386,
+  "notes": "Блокировка при обрыве: новая галочка «Восстанавливать подключение само». Выключите её — и после обрыва интернет останется закрытым, даже когда сервер ответит, пока вы не нажмёте «Восстановить» на главном экране. По умолчанию включено: интернет открывается сам за 1–2 секунды."
 }
