@@ -35,6 +35,7 @@ import type {
   GroupRules,
   UserGroup,
 } from '@novpn/shared';
+import { relayRemark } from '@novpn/shared';
 import { config } from './config.js';
 import { db, getSetting, setSetting } from './db.js';
 import { analyzeShape } from './lib/routingJson.js';
@@ -2376,23 +2377,13 @@ export function activeRelaysFor(exit: Server, userId: string): ActiveRelay[] {
 }
 
 /** Ссылка того же конфига, но вход — через промежуточный сервер: адрес и порт
- *  промежуточного, всё остальное (uuid, ключи Reality, маска) — выхода. К названию
- *  дописываем «через …», чтобы было видно, что это за вариант. Без « · »: приложения
- *  NoVPN отрезают всё после первого « · » (там приписка профиля), и вариант читался бы
- *  как прямой вход того же сервера. */
-export function relayXrayLink(link: string, via: Server, port: number): string {
+ *  промежуточного, всё остальное (uuid, ключи Reality, маска) — выхода. Имя — как в
+ *  приложении NoVPN (relayRemark): флаг, значок обхода, своё название или «X через Y». */
+export function relayXrayLink(link: string, via: Server, port: number, remark: string): string {
   const patched = patchXrayLinkEndpoint(link, via.host, port);
   const i = patched.indexOf('#');
   const base = i >= 0 ? patched.slice(0, i) : patched;
-  let name = '';
-  if (i >= 0) {
-    try {
-      name = decodeURIComponent(patched.slice(i + 1));
-    } catch {
-      name = patched.slice(i + 1);
-    }
-  }
-  return `${base}#${encodeURIComponent(`${name || 'NoVPN'} через ${via.name}`)}`;
+  return `${base}#${encodeURIComponent(remark)}`;
 }
 
 export interface RelayEntry {
@@ -2400,16 +2391,22 @@ export interface RelayEntry {
   link: string;
   relay: ServerRelay;
   via: Server;
+  /** Имя варианта у человека (без приписки профиля). */
+  remark: string;
 }
 /** Варианты «через промежуточный» к уже выбранным конфигам подписки, в том же порядке
  *  серверов. Отдельным списком: подписка кладёт их ПОСЛЕ обычных, чтобы позиции
- *  прежних профилей в чужих приложениях не сдвигались. */
+ *  прежних профилей в чужих приложениях не сдвигались. Доступность самого выхода с
+ *  панели не важна: панель может не доставать до него ровно так же, как люди. */
 export function subscriptionRelayEntries(userId: string, base: Array<{ serverId: string; link: string }>): RelayEntry[] {
   const out: RelayEntry[] = [];
   for (const e of base) {
     const exit = getServer(e.serverId);
     if (!exit) continue;
-    for (const { relay, via } of activeRelaysFor(exit, userId)) out.push({ serverId: e.serverId, link: relayXrayLink(e.link, via, relay.port), relay, via });
+    for (const { relay, via } of activeRelaysFor(exit, userId)) {
+      const remark = relayRemark(exit, relay, via.name);
+      out.push({ serverId: e.serverId, link: relayXrayLink(e.link, via, relay.port, remark), relay, via, remark });
+    }
   }
   return out;
 }

@@ -21,6 +21,9 @@ const repo = await import('../src/repo.js');
 const { seedIfEmpty } = await import('../src/seed.js');
 const { createApp } = await import('../src/app.js');
 const { relayXrayConfig, relayApplyScript, relayCheckScript, parseRelayCheck } = await import('../src/services/sshServer.js');
+const { relayRemark, cleanRelayName, cleanRelayIcon } = await import('@novpn/shared');
+const { db } = await import('../src/db.js');
+const { recheckDueRelays } = await import('../src/services/relays.js');
 
 seedIfEmpty();
 
@@ -150,7 +153,7 @@ test('вход через промежуточный: в meta.json и /full те
   assert.match(relayProfile.remark, /Франция Claude через Франция 1 · Умная маршрутизация$/);
   // Приложения NoVPN берут имя сервера до первого « · » — вариант не должен совпасть с прямым.
   const appName = (r: string) => r.split(' · ')[0]!.trim();
-  assert.equal(appName(relayProfile.remark), '🇫🇷 Франция Claude через Франция 1');
+  assert.equal(appName(relayProfile.remark), '🇫🇷🔀 Франция Claude через Франция 1');
   assert.notEqual(appName(relayProfile.remark), appName(m.profiles[0]!.remark));
   assert.match(relayProfile.subLink, new RegExp(`/server/${exitId}/full\\?via=r_test1$`));
   assert.match(m.profiles[3]!.subLink, /\?via=r_test1&profile=full$/);
@@ -187,7 +190,58 @@ test('ссылки для чужих приложений: вариант с а�
   assert.equal(links.length, 2);
   assert.match(links[0]!, /@exit\.example\.test:443\?/);
   assert.match(links[1]!, /^vless:\/\/u-1@via\.example\.test:2053\?.*sni=cdn\.dodostatic\.net/);
-  assert.equal(decodeURIComponent(links[1]!.split('#')[1]!), 'NoVPN Claude через Франция 1');
+  assert.equal(decodeURIComponent(links[1]!.split('#')[1]!), '🇫🇷🔀 Франция Claude через Франция 1');
+});
+
+// ── название и значок ──
+
+test('название варианта: по умолчанию «X через Y» с 🔀, своё — чистится как в приложении', () => {
+  const exit = { name: 'Франция-Claude', country: '🇫🇷 Франция' };
+  assert.equal(relayRemark(exit, {}, 'Франция 1'), '🇫🇷🔀 Франция-Claude через Франция 1');
+  assert.equal(relayRemark(exit, { name: 'Франция резерв' }, 'Франция 1'), '🇫🇷🔀 Франция резерв');
+  assert.equal(relayRemark(exit, { name: 'Франция резерв', icon: '' }, 'Франция 1'), '🇫🇷 Франция резерв');
+  assert.equal(relayRemark(exit, { icon: '🛡️' }, 'Франция 1'), '🇫🇷🛡️ Франция-Claude через Франция 1');
+  assert.equal(relayRemark({ name: 'Дом', country: null }, {}, 'Франция 1'), '🔀 Дом через Франция 1');
+  // « · », скобки и стрелки приложение выкинет (а на « · » ещё и обрежет имя) — не храним их.
+  assert.equal(cleanRelayName('Франция (резерв) · через → Рига'), 'Франция резерв через Рига');
+  assert.equal(cleanRelayName('   '), '');
+  assert.equal(cleanRelayName('x'.repeat(60)).length, 40);
+  assert.equal(cleanRelayIcon('🔀'), '🔀');
+  assert.equal(cleanRelayIcon('🇫🇷'), '🇫🇷');
+  assert.equal(cleanRelayIcon(''), '');
+  assert.equal(cleanRelayIcon('abc'), null);
+  assert.equal(cleanRelayIcon('🔀x'), null);
+});
+
+test('своё название и значок доходят до meta.json, /full и ссылок', async () => {
+  setRelay({ name: 'Франция резерв', icon: '🛡️' });
+  const m = await meta();
+  assert.equal(m.profiles[2]!.remark, '🇫🇷🛡️ Франция резерв · Умная маршрутизация');
+  assert.equal(m.profiles[3]!.remark, '🇫🇷🛡️ Франция резерв');
+  const cfgs = await full();
+  assert.match(cfgs[2].remarks, /^🇫🇷🛡️ Франция резерв/);
+  const r = await fetch(`${base}/sub/${token}`, { headers: { 'user-agent': 'Happ/3.0' } });
+  const links = Buffer.from(await r.text(), 'base64').toString('utf8').split('\n');
+  assert.equal(decodeURIComponent(links[1]!.split('#')[1]!), '🇫🇷🛡️ Франция резерв');
+});
+
+test('панель не видит выход (его адрес режут) — вход через промежуточный всё равно «в сети»', async () => {
+  setRelay({ ok: true });
+  db.prepare("UPDATE servers SET agent = 'offline' WHERE id = ?").run(exitId);
+  db.prepare("UPDATE servers SET agent = 'online' WHERE id = ?").run(viaId);
+  let m = await meta();
+  assert.equal(m.profiles[0]!.online, false, 'прямой вход — нет связи');
+  assert.equal(m.profiles[2]!.online, true, 'вход через промежуточный — в сети');
+  assert.equal(m.profiles.length, 4, 'и в подписке он есть, хотя выход «нет связи»');
+  // Цепочка провалила проверку — вариант честно «не в сети».
+  setRelay({ ok: false, error: 'нет ответа' });
+  m = await meta();
+  assert.equal(m.profiles[2]!.online, false);
+});
+
+test('фоновая перепроверка не трогает промежуточный без SSH-доступа', async () => {
+  setRelay({ checkedAt: null });
+  assert.equal(await recheckDueRelays(), 0);
 });
 
 test('выключенный, чужой по списку людей или отвязанный промежуточный — не показывается', async () => {

@@ -10,6 +10,7 @@ import { sshHasSshAccess, sshPing, sshSyncAwg, sshSyncXray, sshReadProxyTraffic,
 import type { ServerMetrics } from './sshServer.js';
 import { getServerKeys } from './keyvault.js';
 import { notifyAdmin, notifyUser } from './telegram.js';
+import { recheckDueRelays } from './relays.js';
 
 const PROXY_PROTOS = ['http', 'https', 'socks5'];
 
@@ -565,6 +566,14 @@ export async function syncAllServers(): Promise<void> {
       }
     } catch (e) {
       repo.addJobError('панель', `Enforcement квоты AWG/Xray: ${e instanceof Error ? e.message : 'ошибка'}`);
+    }
+
+    // Входы через промежуточный сервер: перепроверка цепочки раз в 10 минут (статус в
+    // приложениях и сообщение админу, если вход перестал работать).
+    try {
+      await recheckDueRelays();
+    } catch (e) {
+      repo.addJobError('панель', `Проверка входов через промежуточный: ${e instanceof Error ? e.message : 'ошибка'}`, 'warn');
     }
 
     // Мониторинг: аптайм серверов (событие при смене online/offline), снимок метрик

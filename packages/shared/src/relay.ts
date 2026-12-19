@@ -1,0 +1,53 @@
+// Вход через промежуточный сервер: как вариант называется у человека. Одна функция и для
+// подписки (панель), и для предпросмотра в админке — чтобы админ видел ровно то, что
+// покажет приложение.
+//
+// Приложения NoVPN (Windows, Android) чистят имя сервера из подписки:
+//  - ведущие значки (флаг, эмодзи) сохраняют;
+//  - в тексте оставляют только буквы, цифры, пробел и «- _ # . ·»;
+//  - берут всё до первого « · » (дальше — приписка профиля «Умная маршрутизация»).
+// Поэтому своё название чистим тем же правилом и без «·».
+
+/** Значок обхода по умолчанию — видно, что это не прямой вход. */
+export const RELAY_DEFAULT_ICON = '🔀';
+export const RELAY_NAME_MAX = 40;
+
+const isIconCp = (cp: number): boolean => cp >= 0x2600 || cp === 0xfe0f || cp === 0x200d || cp === 0x20e3;
+
+/** Своё название варианта так, как его покажет приложение. Пусто — название по умолчанию. */
+export function cleanRelayName(raw: string | null | undefined): string {
+  const kept = Array.from(String(raw ?? ''))
+    .filter((c) => /[\p{L}\p{N}]/u.test(c) || ' -_#.'.includes(c))
+    .join('');
+  return kept.split(/\s+/).filter(Boolean).join(' ').slice(0, RELAY_NAME_MAX).trim();
+}
+
+/** Значок — только эмодзи (до 4 символов вместе с флагом/модификаторами), иначе null. */
+export function cleanRelayIcon(raw: string | null | undefined): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const cps = Array.from(s);
+  if (cps.length > 8 || !cps.every((c) => isIconCp(c.codePointAt(0)!))) return null;
+  return s;
+}
+
+/** Флаг страны из поля «Страна» сервера («🇫🇷 Франция» → «🇫🇷»). */
+export function countryFlagOf(country: string | null | undefined): string {
+  return (country || '').trim().match(/^(\p{Regional_Indicator}{2})/u)?.[1] ?? '';
+}
+
+/**
+ * Имя варианта «через промежуточный» в подписке: флаг страны выхода + значок (по умолчанию
+ * 🔀) + своё название или «<выход> через <промежуточный>». Флаг первым — по нему Happ
+ * рисует страну.
+ */
+export function relayRemark(
+  exit: { name: string; country?: string | null },
+  relay: { name?: string | null; icon?: string | null },
+  viaName: string,
+): string {
+  const icon = relay.icon === '' ? '' : relay.icon || RELAY_DEFAULT_ICON;
+  const title = cleanRelayName(relay.name) || cleanRelayName(`${exit.name} через ${viaName}`) || 'Сервер';
+  const head = countryFlagOf(exit.country) + icon;
+  return head ? `${head} ${title}` : title;
+}
