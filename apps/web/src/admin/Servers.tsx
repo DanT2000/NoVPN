@@ -631,6 +631,195 @@ function SshGuardPanel({ server }: { server: Server }) {
   );
 }
 
+/* Вход через промежуточный сервер (каскад). Путь до адреса этого сервера блокируют —
+   люди подключаются к другому нашему серверу, а тот пересылает трафик сюда. Сайты видят
+   адрес этого сервера; промежуточный ничего не расшифровывает (Reality насквозь). */
+function RelayAudience({ server, value, onChange }: { server: Server; value: string[] | null; onChange: (v: string[] | null) => void }) {
+  const { data } = useApp();
+  const people = (data?.users ?? []).filter((u) => u.allowedServers.includes(server.id)).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const picked = new Set(value ?? []);
+  return (
+    <div style={{ marginTop: 6 }}>
+      <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
+        <label className="row body small" style={{ gap: 6, alignItems: 'center', cursor: 'pointer' }}>
+          <input type="radio" checked={value === null} onChange={() => onChange(null)} /> Всем людям этого сервера
+        </label>
+        <label className="row body small" style={{ gap: 6, alignItems: 'center', cursor: 'pointer' }}>
+          <input type="radio" checked={value !== null} onChange={() => onChange(value ?? [])} /> Только выбранным
+        </label>
+      </div>
+      {value !== null ? (
+        <div style={{ maxHeight: 180, overflowY: 'auto', marginTop: 6, padding: '4px 8px', border: '1px solid var(--border-inner)', borderRadius: 8 }}>
+          {people.length === 0 ? <div className="small muted">У этого сервера нет людей.</div> : null}
+          {people.map((u) => (
+            <label key={u.id} className="row body small" style={{ gap: 6, alignItems: 'center', padding: '2px 0', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={picked.has(u.id)}
+                onChange={(e) => {
+                  const next = new Set(picked);
+                  if (e.target.checked) next.add(u.id);
+                  else next.delete(u.id);
+                  onChange([...next]);
+                }}
+              />
+              {u.name}
+              {!u.isActive ? <span className="muted"> · отключён</span> : null}
+            </label>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RelayPanel({ server }: { server: Server }) {
+  const { data, showToast, showConfirm, reload } = useApp();
+  const servers = data?.servers ?? [];
+  const relays = server.relays ?? [];
+  const used = new Set(relays.map((r) => r.viaServerId));
+  const candidates = servers.filter((s) => s.id !== server.id && !s.detached && !used.has(s.id));
+  const [viaId, setViaId] = useState('');
+  const [audience, setAudience] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editAudience, setEditAudience] = useState<string[] | null>(null);
+  const nameOf = (id: string) => servers.find((s) => s.id === id)?.name ?? 'удалённый сервер';
+  if (server.detached || !server.protocols.includes('xray')) return null;
+
+  async function run(key: string, fn: () => Promise<string | null | void>) {
+    setBusy(key);
+    try {
+      const msg = await fn();
+      await reload();
+      if (msg) showToast(msg);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Не получилось');
+    } finally {
+      setBusy(null);
+    }
+  }
+  const add = () =>
+    run('add', async () => {
+      if (audience !== null && audience.length === 0) return 'Отметьте хотя бы одного человека или выберите «Всем».';
+      const r = await api.addRelay(server.id, viaId, audience);
+      setViaId('');
+      setAudience(null);
+      const rel = (r.server.relays ?? []).find((x) => x.viaServerId === viaId);
+      return rel?.ok ? `Готово: вход через «${nameOf(viaId)}» работает` : `Вход добавлен, но проверка не прошла${rel?.error ? `: ${rel.error}` : ''}`;
+    });
+
+  return (
+    <div className="field" style={{ borderTop: '1px solid var(--border-inner)', paddingTop: 12 }}>
+      <span className="field-label">
+        Вход через другой сервер
+        <Info text="Если до адреса этого сервера перестали доходить (блокируют путь), люди подключаются к другому нашему серверу, а он пересылает всё сюда. Сайты по-прежнему видят адрес этого сервера, промежуточный ничего не расшифровывает. В приложении появится отдельный сервер «… · через …» — можно быстро переключиться и обратно." />
+      </span>
+      {relays.map((r) => {
+        const st = r.ok === true ? { t: '✓ работает', c: 'var(--green-fg, #2a9d3c)' } : r.ok === false ? { t: `✗ ${r.error ?? 'не работает'}`, c: 'var(--red-fg, #c0392b)' } : { t: 'ещё не проверялся', c: 'var(--muted-fg, #888)' };
+        const who = r.userIds?.length ? `${r.userIds.length} ${plural(r.userIds.length, 'человеку', 'людям', 'людям')}` : 'всем людям сервера';
+        return (
+          <div key={r.id} style={{ padding: '8px 0', borderBottom: '1px dashed var(--border-inner)' }}>
+            <div className="body small" style={{ fontWeight: 600 }}>
+              через «{nameOf(r.viaServerId)}» · порт {r.port}
+            </div>
+            <div className="body small" style={{ color: st.c }}>
+              {st.t}
+              {r.checkedAt ? <span className="muted"> · проверено {fmtAt(r.checkedAt)}</span> : null}
+            </div>
+            <div className="row" style={{ gap: 10, alignItems: 'center', marginTop: 4 }}>
+              <Toggle
+                on={r.enabled}
+                ariaLabel="Показывать людям"
+                onChange={(v) => void run(r.id, async () => (await api.updateRelay(server.id, r.id, { enabled: v }), v ? 'Вход показывается в подписках' : 'Вход скрыт из подписок'))}
+              />
+              <span className="body small">Показывать: {r.enabled ? who : 'никому (скрыт)'}</span>
+            </div>
+            {editing === r.id ? (
+              <>
+                <RelayAudience server={server} value={editAudience} onChange={setEditAudience} />
+                <div className="row" style={{ gap: 8, marginTop: 6 }}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy !== null || (editAudience !== null && editAudience.length === 0)}
+                    onClick={() =>
+                      void run(r.id, async () => {
+                        await api.updateRelay(server.id, r.id, { userIds: editAudience });
+                        setEditing(null);
+                        return 'Сохранено';
+                      })
+                    }
+                  >
+                    Сохранить
+                  </button>
+                  <button className="btn btn-outline btn-sm" onClick={() => setEditing(null)}>
+                    Отмена
+                  </button>
+                </div>
+              </>
+            ) : null}
+            <div className="row" style={{ gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+              <button className="btn btn-secondary btn-sm" disabled={busy !== null} onClick={() => void run(r.id, async () => {
+                const x = await api.checkRelay(server.id, r.id);
+                const rel = (x.server.relays ?? []).find((y) => y.id === r.id);
+                return rel?.ok ? 'Цепочка работает' : `Не работает${rel?.error ? `: ${rel.error}` : ''}`;
+              })}>
+                {busy === r.id ? 'Минутку…' : 'Проверить'}
+              </button>
+              {editing !== r.id ? (
+                <button className="btn btn-outline btn-sm" disabled={busy !== null} onClick={() => { setEditAudience(r.userIds?.length ? r.userIds : null); setEditing(r.id); }}>
+                  Кому показывать
+                </button>
+              ) : null}
+              <button
+                className="btn btn-danger-outline btn-sm"
+                disabled={busy !== null}
+                onClick={() =>
+                  showConfirm({
+                    title: `Убрать вход через «${nameOf(r.viaServerId)}»?`,
+                    text: 'Вариант «· через …» пропадёт из подписок при следующем обновлении, перенаправление на промежуточном сервере снимется. Сам этот сервер не меняется.',
+                    confirmLabel: 'Убрать',
+                    onConfirm: () => void run(r.id, async () => (await api.removeRelay(server.id, r.id)).warning ?? 'Вход убран'),
+                  })
+                }
+              >
+                Убрать
+              </button>
+            </div>
+          </div>
+        );
+      })}
+      {candidates.length ? (
+        <div style={{ marginTop: 8 }}>
+          <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <select className="input" style={{ maxWidth: 260 }} value={viaId} onChange={(e) => setViaId(e.target.value)}>
+              <option value="">Через какой сервер…</option>
+              {candidates.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {[s.flagEmoji, s.name].filter(Boolean).join(' ')}
+                </option>
+              ))}
+            </select>
+            <button className="btn btn-secondary btn-sm" disabled={!viaId || busy !== null} onClick={() => void add()}>
+              {busy === 'add' ? 'Настраиваем и проверяем…' : 'Добавить вход'}
+            </button>
+          </div>
+          {viaId ? (
+            <>
+              <RelayAudience server={server} value={audience} onChange={setAudience} />
+              <div className="body small muted" style={{ marginTop: 6 }}>
+                На «{nameOf(viaId)}» откроется отдельный порт. Трафик таких подключений проходит через него дважды (вход и выход) — учитывайте лимит трафика и процессор у хостера.
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : relays.length === 0 ? (
+        <div className="body small muted">Нужен ещё хотя бы один подключённый сервер.</div>
+      ) : null}
+    </div>
+  );
+}
+
 /* Маска Reality — сайт, под который сервер маскируется (его имя видно в каждом подключении,
    а при проверке сервера отвечает настоящий сайт). Проверенные 03.11.2026 с серверов в
    Финляндии и Франции: TLS 1.3 + HTTP/2, нет в списках РКН. Лучше разные маски на разных
@@ -1289,6 +1478,9 @@ function ServerEditForm({ server, onClose }: { server: Server; onClose: () => vo
 
       {/* Тест скорости между админом и этим сервером */}
       <SpeedtestPanel server={server} />
+
+      {/* Вход через промежуточный сервер (каскад) */}
+      <RelayPanel server={server} />
 
         {/* Отвязать — редкое действие: бокс уходит, endpoint (домен, порты, ключи, конфиги) остаётся. */}
         <div className="field" style={{ borderTop: '1px solid var(--border-inner)', paddingTop: 12 }}>

@@ -85,6 +85,7 @@ export function rowToServer(r: any): Server {
     flagEmoji: r.flag_emoji ?? null,
     speedtest: j<Server['speedtest']>(r.speedtest, null),
     sshGuard: j<Server['sshGuard']>(r.ssh_guard, null),
+    relays: j<Server['relays']>(r.relays, []),
     installCheck: j<Server['installCheck']>(r.install_check, null),
     selfTests: j<Server['selfTests']>(r.selftest, []),
   };

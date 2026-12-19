@@ -565,6 +565,8 @@ for (const stmt of [
   'ALTER TABLE users ADD COLUMN usage_period TEXT',
   // Защита SSH сервера: {bruteforce, allow[], panelIp, appliedAt} JSON; NULL = не включалась.
   'ALTER TABLE servers ADD COLUMN ssh_guard TEXT',
+  // Входы через промежуточные серверы (каскад): ServerRelay[] JSON у сервера выхода; NULL = нет.
+  'ALTER TABLE servers ADD COLUMN relays TEXT',
   // «Полный доступ (без защиты)»: сервер не режет человеку российское, полный профиль —
   // в любом приложении.
   'ALTER TABLE users ADD COLUMN full_access INTEGER NOT NULL DEFAULT 0',

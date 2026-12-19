@@ -459,6 +459,34 @@ export const mockApi: ApiClient = {
     s.sshGuard = spec.bruteforce || spec.allow.length ? { ...spec, panelIp, appliedAt: new Date().toISOString() } : null;
     return { ok: true, panelIp, server: clone(s) };
   },
+  async addRelay(id: string, viaServerId: string, userIds: string[] | null) {
+    await wait(600);
+    const s = state.servers.find((x) => x.id === id)!;
+    const port = 2053 + (s.relays?.length ?? 0) * 30;
+    s.relays = [
+      ...(s.relays ?? []),
+      { id: `r_${Math.random().toString(16).slice(2, 10)}`, viaServerId, port, enabled: true, userIds, createdAt: new Date().toISOString(), checkedAt: new Date().toISOString(), ok: true, error: null },
+    ];
+    return { ok: true, server: clone(s) };
+  },
+  async updateRelay(id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null }) {
+    await wait(200);
+    const s = state.servers.find((x) => x.id === id)!;
+    s.relays = (s.relays ?? []).map((r) => (r.id === relayId ? { ...r, ...patch } : r));
+    return { ok: true, server: clone(s) };
+  },
+  async removeRelay(id: string, relayId: string) {
+    await wait(300);
+    const s = state.servers.find((x) => x.id === id)!;
+    s.relays = (s.relays ?? []).filter((r) => r.id !== relayId);
+    return { ok: true, server: clone(s), warning: null };
+  },
+  async checkRelay(id: string, relayId: string) {
+    await wait(500);
+    const s = state.servers.find((x) => x.id === id)!;
+    s.relays = (s.relays ?? []).map((r) => (r.id === relayId ? { ...r, ok: true, error: null, checkedAt: new Date().toISOString() } : r));
+    return { ok: true, server: clone(s) };
+  },
   async speedtestOpen(id: string) {
     await wait(300);
     const s = state.servers.find((x) => x.id === id)!;

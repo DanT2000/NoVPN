@@ -2176,3 +2176,141 @@ export async function sshSelfSpeedtest(server: Server): Promise<SelfTestResult> 
   const out = await runScript(creds(server.id), SELF_SPEEDTEST_SCRIPT, 180000);
   return parseSelfTest(out);
 }
+
+// ── Вход через промежуточный сервер (каскад, панель 1.7.12) ──
+// Промежуточный сервер ничего не расшифровывает: отдельный контейнер Xray (novpn-relay)
+// принимает TCP на своём порту и пересылает байты на Xray сервера-выхода. Reality идёт
+// насквозь от телефона до выхода, ключи и uuid — выхода, сайты видят адрес выхода.
+// Нужен, когда путь до адреса выхода блокируют, а сам адрес хочется сохранить.
+
+export interface RelaySpec {
+  /** Порт на промежуточном сервере (снаружи). */
+  port: number;
+  /** Адрес сервера-выхода (домен или IPv4) и порт его Xray. */
+  exitHost: string;
+  exitPort: number;
+}
+
+const isHostName = (v: string): boolean =>
+  (v.length <= 253 && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+$/.test(v)) || isIpv4(v);
+const isPort = (p: number): boolean => Number.isInteger(p) && p >= 1 && p <= 65535;
+
+function checkRelaySpecs(specs: RelaySpec[]): RelaySpec[] {
+  const ports = new Set<number>();
+  for (const s of specs) {
+    if (!isPort(s.port) || s.port === 22 || !isPort(s.exitPort)) throw new Error('Некорректный порт перенаправления.');
+    if (!isHostName(s.exitHost)) throw new Error('Некорректный адрес сервера-выхода.');
+    if (ports.has(s.port)) throw new Error(`Порт ${s.port} занят другим перенаправлением.`);
+    ports.add(s.port);
+  }
+  return specs;
+}
+
+/** Конфиг Xray пересыльщика. dokodemo-door в новых Xray переименован в tunnel — скрипт
+ *  пробует оба (проверено на Xray 26.3: принимаются оба названия). */
+export function relayXrayConfig(specs: RelaySpec[], protocol: 'dokodemo-door' | 'tunnel' = 'dokodemo-door'): string {
+  return JSON.stringify(
+    {
+      log: { loglevel: 'warning' },
+      inbounds: specs.map((s) => ({
+        tag: `relay-${s.port}`,
+        listen: '0.0.0.0',
+        port: s.port,
+        protocol,
+        settings: { address: s.exitHost, port: s.exitPort, network: 'tcp' },
+      })),
+      outbounds: [{ protocol: 'freedom', tag: 'direct' }],
+    },
+    null,
+    1,
+  );
+}
+
+/** Скрипт применения всего набора перенаправлений сервера (пустой набор — убрать
+ *  контейнер). Отдельной функцией, чтобы тест прогнал его через `bash -n`. Ошибки — в
+ *  stderr строкой RELAY_FAIL: …, иначе runScript их не донесёт. */
+export function relayApplyScript(specs: RelaySpec[], fallbackImage = XRAY_IMAGE): string {
+  checkRelaySpecs(specs);
+  const DIR = '/opt/novpn/relay';
+  if (specs.length === 0) {
+    return `docker rm -f novpn-relay >/dev/null 2>&1 || true
+rm -rf ${DIR}
+echo "RELAY_OK=0"`;
+  }
+  const publish = specs.map((s) => `-p ${s.port}:${s.port}`).join(' ');
+  return `set -e
+DIR=${DIR}
+fail() { echo "RELAY_FAIL: $1" >&2; exit 1; }
+command -v docker >/dev/null 2>&1 || fail "на сервере нет Docker — сначала «Установить / переустановить ПО»"
+# Тот же образ, что у основного Xray этого сервера: он уже скачан и проверен.
+IMG=$(docker inspect -f '{{.Config.Image}}' amnezia-xray 2>/dev/null || true)
+[ -n "$IMG" ] || IMG='${fallbackImage}'
+docker image inspect "$IMG" >/dev/null 2>&1 || docker pull -q "$IMG" >/dev/null 2>&1 || { docker pull -q "mirror.gcr.io/$IMG" >/dev/null 2>&1 && docker tag "mirror.gcr.io/$IMG" "$IMG"; } || true
+docker image inspect "$IMG" >/dev/null 2>&1 || fail "образ Xray ($IMG) не скачался"
+mkdir -p "$DIR"
+cat > "$DIR/dd.json" <<'RELAY_DD'
+${relayXrayConfig(specs, 'dokodemo-door')}
+RELAY_DD
+cat > "$DIR/tn.json" <<'RELAY_TN'
+${relayXrayConfig(specs, 'tunnel')}
+RELAY_TN
+if docker run --rm -v "$DIR:$DIR:ro" "$IMG" xray -test -c "$DIR/dd.json" >/dev/null 2>&1; then cp "$DIR/dd.json" "$DIR/config.json"
+elif docker run --rm -v "$DIR:$DIR:ro" "$IMG" xray -test -c "$DIR/tn.json" >/dev/null 2>&1; then cp "$DIR/tn.json" "$DIR/config.json"
+else
+  docker run --rm -v "$DIR:$DIR:ro" "$IMG" xray -test -c "$DIR/dd.json" 2>&1 | tail -3 >&2 || true
+  fail "Xray не принял конфиг перенаправления"
+fi
+docker rm -f novpn-relay >/dev/null 2>&1 || true
+docker run -d --name novpn-relay --restart always ${publish} -v "$DIR:$DIR:ro" "$IMG" xray run -c "$DIR/config.json" >/dev/null || fail "контейнер не запустился (порт занят?)"
+sleep 2
+docker ps --format '{{.Names}}' | grep -qx novpn-relay || { docker logs --tail 5 novpn-relay >&2 2>&1 || true; fail "контейнер упал сразу после запуска"; }
+echo "RELAY_OK=${specs.length}"`;
+}
+
+/** Проверка цепочки без ключей: с самого промежуточного сервера TLS-запрос на свой порт
+ *  перенаправления. Reality выхода, не узнав клиента, проксирует запрос на сайт-маску —
+ *  любой HTTP-код значит, что путь «промежуточный → выход → маска» живой. */
+export function relayCheckScript(port: number, sni: string): string {
+  if (!isPort(port)) throw new Error('Некорректный порт.');
+  if (!isHostName(sni)) throw new Error('Некорректная маска (SNI).');
+  return `RUN=0; docker ps --format '{{.Names}}' 2>/dev/null | grep -qx novpn-relay && RUN=1
+echo "RELAY_RUNNING=$RUN"
+CODE=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 12 --resolve "${sni}:${port}:127.0.0.1" "https://${sni}:${port}/" 2>/dev/null || true)
+echo "RELAY_CODE=\${CODE:-000}"`;
+}
+
+export interface RelayCheck {
+  ok: boolean;
+  error: string | null;
+}
+export function parseRelayCheck(out: string): RelayCheck {
+  const running = grab(out, 'RELAY_RUNNING') === '1';
+  const code = grab(out, 'RELAY_CODE') ?? '000';
+  if (!running) return { ok: false, error: 'Пересыльщик на промежуточном сервере не запущен.' };
+  if (!/^[1-5]\d\d$/.test(code)) return { ok: false, error: 'Сервер-выход не отвечает через промежуточный сервер.' };
+  return { ok: true, error: null };
+}
+
+/** Применить набор перенаправлений на промежуточном сервере. Набор берётся ВНУТРИ
+ *  блокировки сервера: два одновременных добавления не затрут друг друга. */
+export function sshApplyRelays(via: Server, getSpecs: () => RelaySpec[]): Promise<number> {
+  return withServerLock(via.id, async () => {
+    const script = relayApplyScript(getSpecs());
+    let out: string;
+    try {
+      out = await runScript(creds(via.id), script, 240000);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const fail = /RELAY_FAIL:([^\n]*)/.exec(msg)?.[1]?.trim();
+      throw new Error(fail ? `${via.name}: ${fail}` : `${via.name}: ${msg}`);
+    }
+    const n = grab(out, 'RELAY_OK');
+    if (n === undefined) throw new Error(`${via.name}: перенаправление не применилось.`);
+    return Number(n);
+  });
+}
+
+export async function sshCheckRelay(via: Server, port: number, sni: string): Promise<RelayCheck> {
+  const out = await runScript(creds(via.id), relayCheckScript(port, sni), 40000);
+  return parseRelayCheck(out);
+}

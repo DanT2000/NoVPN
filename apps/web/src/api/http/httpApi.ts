@@ -169,6 +169,14 @@ export const httpApi: ApiClient = {
   speedtestRemove: (id: string) => req<{ ok: boolean; server: Server }>('POST', `/api/admin/servers/${id}/speedtest/remove`, {}),
   setSshGuard: (id: string, spec: { bruteforce: boolean; allow: string[] }) =>
     req<{ ok: boolean; panelIp: string | null; server: Server }>('PUT', `/api/admin/servers/${id}/ssh-guard`, spec),
+  addRelay: (id: string, viaServerId: string, userIds: string[] | null) =>
+    req<{ ok: boolean; server: Server }>('POST', `/api/admin/servers/${id}/relays`, { viaServerId, userIds }),
+  updateRelay: (id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null }) =>
+    req<{ ok: boolean; server: Server }>('PUT', `/api/admin/servers/${id}/relays/${encodeURIComponent(relayId)}`, patch),
+  removeRelay: (id: string, relayId: string) =>
+    req<{ ok: boolean; server: Server; warning: string | null }>('DELETE', `/api/admin/servers/${id}/relays/${encodeURIComponent(relayId)}`),
+  checkRelay: (id: string, relayId: string) =>
+    req<{ ok: boolean; server: Server }>('POST', `/api/admin/servers/${id}/relays/${encodeURIComponent(relayId)}/check`, {}),
   myIp: (serverId?: string) =>
     req<{ ip: string | null; source: 'request' | 'server' | null }>('GET', `/api/admin/my-ip${serverId ? `?server=${encodeURIComponent(serverId)}` : ''}`),
   getServerProxy: (id: string) => req<{ proxy: ServerProxyConfig | null; host: string }>('GET', `/api/admin/servers/${id}/proxy`),

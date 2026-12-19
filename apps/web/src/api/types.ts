@@ -329,6 +329,11 @@ export interface ApiClient {
   generateSshKey(label: string): Promise<{ privateKey: string; publicKey: string }>;
   /** Защита SSH: блокировка подбора пароля и (по желанию) вход только с адресов. */
   setSshGuard(id: string, spec: { bruteforce: boolean; allow: string[] }): Promise<{ ok: boolean; panelIp: string | null; server: Server }>;
+  /** Вход через промежуточный сервер: поднять перенаправление на viaServerId и проверить цепочку. */
+  addRelay(id: string, viaServerId: string, userIds: string[] | null): Promise<{ ok: boolean; server: Server }>;
+  updateRelay(id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null }): Promise<{ ok: boolean; server: Server }>;
+  removeRelay(id: string, relayId: string): Promise<{ ok: boolean; server: Server; warning: string | null }>;
+  checkRelay(id: string, relayId: string): Promise<{ ok: boolean; server: Server }>;
 
   // ── admin: telegram ──
   saveTelegram(input: SaveTelegramInput): Promise<TelegramSettings>;

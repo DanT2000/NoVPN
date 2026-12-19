@@ -26,6 +26,7 @@ import type {
   AutoRouteBuildSource,
   Server,
   ServerPorts,
+  ServerRelay,
   SubClient,
   Announcement,
   AnnouncementInput,
@@ -2330,6 +2331,85 @@ export function subscriptionXrayEntries(userId: string, onlyServerId?: string): 
     links.push({ serverId: d.serverId, link: srv && !srv.detached ? patchXrayLinkEndpoint(d.link, srv.host, srv.ports?.xray ?? DEFAULT_PORTS.xray) : d.link });
   }
   return links;
+}
+
+// ── Вход через промежуточный сервер (1.7.12) ──
+// Список хранится у сервера-ВЫХОДА (servers.relays): «к этому серверу можно зайти через
+// такой-то». Промежуточный сервер ничего не знает о людях — только пересылает TCP.
+
+export function setServerRelays(id: string, relays: ServerRelay[]): Server | null {
+  return updateServerFields(id, { relays: JSON.stringify(relays) });
+}
+
+/** Все перенаправления, которые держит промежуточный сервер (по всем серверам-выходам). */
+export function relaysOnVia(viaId: string): Array<{ exit: Server; relay: ServerRelay }> {
+  const out: Array<{ exit: Server; relay: ServerRelay }> = [];
+  for (const exit of listServers()) for (const relay of exit.relays ?? []) if (relay.viaServerId === viaId) out.push({ exit, relay });
+  return out;
+}
+
+/** Промежуточный сервер удалён — его перенаправления у серверов-выходов больше не нужны. */
+export function dropRelaysVia(viaId: string): void {
+  for (const exit of listServers()) {
+    const left = (exit.relays ?? []).filter((r) => r.viaServerId !== viaId);
+    if (left.length !== (exit.relays ?? []).length) setServerRelays(exit.id, left);
+  }
+}
+
+export interface ActiveRelay {
+  relay: ServerRelay;
+  via: Server;
+}
+/** Входы через промежуточный сервер, которые показываем человеку для сервера-выхода:
+ *  включённые, промежуточный сервер жив в панели, человек в списке (или список пуст). */
+export function activeRelaysFor(exit: Server, userId: string): ActiveRelay[] {
+  if (exit.detached) return [];
+  const out: ActiveRelay[] = [];
+  for (const relay of exit.relays ?? []) {
+    if (!relay.enabled) continue;
+    if (relay.userIds && relay.userIds.length > 0 && !relay.userIds.includes(userId)) continue;
+    const via = getServer(relay.viaServerId);
+    if (!via || via.detached || via.id === exit.id) continue;
+    out.push({ relay, via });
+  }
+  return out;
+}
+
+/** Ссылка того же конфига, но вход — через промежуточный сервер: адрес и порт
+ *  промежуточного, всё остальное (uuid, ключи Reality, маска) — выхода. К названию
+ *  дописываем «· через …», чтобы в чужих приложениях было видно, что это за вариант. */
+export function relayXrayLink(link: string, via: Server, port: number): string {
+  const patched = patchXrayLinkEndpoint(link, via.host, port);
+  const i = patched.indexOf('#');
+  const base = i >= 0 ? patched.slice(0, i) : patched;
+  let name = '';
+  if (i >= 0) {
+    try {
+      name = decodeURIComponent(patched.slice(i + 1));
+    } catch {
+      name = patched.slice(i + 1);
+    }
+  }
+  return `${base}#${encodeURIComponent(`${name || 'NoVPN'} · через ${via.name}`)}`;
+}
+
+export interface RelayEntry {
+  serverId: string;
+  link: string;
+  relay: ServerRelay;
+  via: Server;
+}
+/** Варианты «через промежуточный» к уже выбранным конфигам подписки, в том же порядке
+ *  серверов. Отдельным списком: подписка кладёт их ПОСЛЕ обычных, чтобы позиции
+ *  прежних профилей в чужих приложениях не сдвигались. */
+export function subscriptionRelayEntries(userId: string, base: Array<{ serverId: string; link: string }>): RelayEntry[] {
+  const out: RelayEntry[] = [];
+  for (const e of base) {
+    const exit = getServer(e.serverId);
+    if (!exit) continue;
+    for (const { relay, via } of activeRelaysFor(exit, userId)) out.push({ serverId: e.serverId, link: relayXrayLink(e.link, via, relay.port), relay, via });
+  }
+  return out;
 }
 
 /** Убрать из ответа готовый конфиг для сторонних приложений (vless-ссылку, .conf, vpn://). */
