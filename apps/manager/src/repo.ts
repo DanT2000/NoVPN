@@ -2377,7 +2377,9 @@ export function activeRelaysFor(exit: Server, userId: string): ActiveRelay[] {
 
 /** Ссылка того же конфига, но вход — через промежуточный сервер: адрес и порт
  *  промежуточного, всё остальное (uuid, ключи Reality, маска) — выхода. К названию
- *  дописываем «· через …», чтобы в чужих приложениях было видно, что это за вариант. */
+ *  дописываем «через …», чтобы было видно, что это за вариант. Без « · »: приложения
+ *  NoVPN отрезают всё после первого « · » (там приписка профиля), и вариант читался бы
+ *  как прямой вход того же сервера. */
 export function relayXrayLink(link: string, via: Server, port: number): string {
   const patched = patchXrayLinkEndpoint(link, via.host, port);
   const i = patched.indexOf('#');
@@ -2390,7 +2392,7 @@ export function relayXrayLink(link: string, via: Server, port: number): string {
       name = patched.slice(i + 1);
     }
   }
-  return `${base}#${encodeURIComponent(`${name || 'NoVPN'} · через ${via.name}`)}`;
+  return `${base}#${encodeURIComponent(`${name || 'NoVPN'} через ${via.name}`)}`;
 }
 
 export interface RelayEntry {

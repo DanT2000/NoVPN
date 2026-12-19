@@ -520,7 +520,9 @@ function buildUserXrayFull(
   const emoji = srv ? (srv.flagEmoji || '').trim() : '';
   const cflag = srv ? ((srv.country || '').trim().match(/^(\p{Regional_Indicator}{2})/u)?.[1] ?? '') : '';
   const icon = cflag && emoji && cflag !== emoji ? cflag + emoji : cflag || emoji;
-  const title = srv ? [icon, srv.name].filter(Boolean).join(' ') + (via ? ` · через ${via.name}` : '') : '';
+  const title = srv ? [icon, srv.name].filter(Boolean).join(' ') + (via ? ` через ${via.name}` : '') : '';
+  // «через …» — без « · »: приложения NoVPN берут имя сервера до первого « · » (дальше
+  // приписка профиля), с точкой вариант выглядел бы как прямой вход «Франция-Claude».
   // Настройки генерации ПЕР-СЕРВЕР (обход-домены, LAN, набор фоллбэк-прокси, полный
   // туннель), с фолбэком на глобальные, если сервер не задан (агрегированная подписка).
   const cfg: ReturnType<typeof repo.getEndpointConfig> = srv
@@ -722,7 +724,7 @@ router.get('/sub/:token/meta.json', (req, res) => {
   const seen = new Set<string>();
   const profiles: unknown[] = [];
   // Профили одного сервера: умный, затем «Полный VPN». Для входа через промежуточный
-  // сервер — те же профили со своим serverId, адресом промежуточного и «· через …».
+  // сервер — те же профили со своим serverId, адресом промежуточного и «через …».
   const pushProfiles = (
     srv: NonNullable<ReturnType<typeof repo.getServer>>,
     via?: { relayId: string; server: NonNullable<ReturnType<typeof repo.getServer>> },
@@ -732,7 +734,7 @@ router.get('/sub/:token/meta.json', (req, res) => {
     const emoji = (srv.flagEmoji || '').trim();
     const cflag = (srv.country || '').trim().match(/^(\p{Regional_Indicator}{2})/u)?.[1] ?? '';
     const icon = cflag && emoji && cflag !== emoji ? cflag + emoji : cflag || emoji;
-    const baseRemark = [icon, srv.name].filter(Boolean).join(' ') + (via ? ` · через ${via.server.name}` : '');
+    const baseRemark = [icon, srv.name].filter(Boolean).join(' ') + (via ? ` через ${via.server.name}` : '');
     const sid = via ? relayServerId(srv.id, via.relayId) : srv.id;
     const online = srv.agent === 'online' && srv.endpointOk && (!via || (via.server.agent === 'online' && via.server.endpointOk));
     for (const mode of profilesFor(u, srv)) {

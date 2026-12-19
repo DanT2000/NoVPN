@@ -1,5 +1,5 @@
 // Вход через промежуточный сервер (панель 1.7.12): скрипт пересыльщика на сервере и
-// варианты «· через …» в подписках. Главное — подписка /full и meta.json идут 1:1
+// варианты «… через …» в подписках. Главное — подписка /full и meta.json идут 1:1
 // (приложение сопоставляет профили по profileId) и вариант не смешивается с прямым
 // входом того же сервера (свой serverId).
 import { test, before, after } from 'node:test';
@@ -147,7 +147,11 @@ test('вход через промежуточный: в meta.json и /full те
   const relayProfile = m.profiles[2]!;
   assert.equal(relayProfile.serverId, sid, 'свой serverId — приложение не смешает с прямым входом');
   assert.equal(relayProfile.host, 'via.example.test');
-  assert.match(relayProfile.remark, /Франция Claude · через Франция 1 · Умная маршрутизация$/);
+  assert.match(relayProfile.remark, /Франция Claude через Франция 1 · Умная маршрутизация$/);
+  // Приложения NoVPN берут имя сервера до первого « · » — вариант не должен совпасть с прямым.
+  const appName = (r: string) => r.split(' · ')[0]!.trim();
+  assert.equal(appName(relayProfile.remark), '🇫🇷 Франция Claude через Франция 1');
+  assert.notEqual(appName(relayProfile.remark), appName(m.profiles[0]!.remark));
   assert.match(relayProfile.subLink, new RegExp(`/server/${exitId}/full\\?via=r_test1$`));
   assert.match(m.profiles[3]!.subLink, /\?via=r_test1&profile=full$/);
 
@@ -183,7 +187,7 @@ test('ссылки для чужих приложений: вариант с а�
   assert.equal(links.length, 2);
   assert.match(links[0]!, /@exit\.example\.test:443\?/);
   assert.match(links[1]!, /^vless:\/\/u-1@via\.example\.test:2053\?.*sni=cdn\.dodostatic\.net/);
-  assert.equal(decodeURIComponent(links[1]!.split('#')[1]!), 'NoVPN Claude · через Франция 1');
+  assert.equal(decodeURIComponent(links[1]!.split('#')[1]!), 'NoVPN Claude через Франция 1');
 });
 
 test('выключенный, чужой по списку людей или отвязанный промежуточный — не показывается', async () => {
