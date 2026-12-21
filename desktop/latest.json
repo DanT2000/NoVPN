@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.48",
+  "version": "0.3.49",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "a616d23952166504b9eac05acc0fab1bff4078d480f96c2d200a89c357ac1d3e",
-  "signature": "RKbdPaRh3xM3BKMjspUYAQi+57tfGX6cQNaAvPX4K8fTXT6cu2Zq07RY5/HF+xYl5ORJ9u1l1m6sjDYizh5bBw==",
-  "sizeBytes": 19898159,
-  "notes": "Блокировка при обрыве: исправлена ошибка «WFP: снять подслой: код 0x8032000A» — строгий режим теперь включается и выключается и при подключённом VPN. Настройка называется «Автоматическое восстановление подключения». Пояснения в настройках больше не обрезаются многоточием."
+  "sha256": "3bae753dea5ee612287760e52d6d4986ef491847ae08eb9cbe5cc8f298ef91bc",
+  "signature": "HwAvUmzoI/krEv/MF9znG/M5U8pO+enpmIYegeNnypJYlR8bCtdwU+rBASayOUGQnZ8e3miJjwlxy/VGTSzkCg==",
+  "sizeBytes": 19898818,
+  "notes": "Нейросети (ChatGPT, Claude, Gemini, Copilot, Perplexity, Grok и др.) теперь всегда идут через VPN — даже если браузер обращается к ним по голому IP после сна или гибернации. После выхода из сна VPN переподключается сам. Сторож утечек: если нейросеть пошла мимо VPN, соединение рвётся и VPN переподключается."
 }
