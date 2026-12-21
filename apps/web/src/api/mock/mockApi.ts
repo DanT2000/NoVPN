@@ -4,6 +4,7 @@
 import type {
   AppClient,
   AppSettings,
+  UserDevicesSummary,
   BootstrapData,
   CheckCodeResult,
   Device,
@@ -20,9 +21,10 @@ import type {
   TestTelegramResult,
   User,
   GroupRules,
+  GroupRuleKey,
   UserGroup,
 } from '@novpn/shared';
-import { effectiveGroupRules, groupDiff, GROUP_RULE_LABELS } from '@novpn/shared';
+import { effectiveGroupRules, groupDiff, pickGroupRules, GROUP_RULE_LABELS } from '@novpn/shared';
 import type {
   AddServerInput,
   ApiClient,
@@ -116,6 +118,17 @@ function issueConfig(device: Device, server: Server): IssueDeviceResult {
 // разработка на моке не расходилась с продом.
 let mockUserId: string | null = null;
 let mockAdmin = false;
+
+// Демо: устройства человека для общего лимита.
+const mockAppDevices: UserDevicesSummary['devices'] = [
+  { key: 'h:a1', title: 'Xiaomi 2407FPN8EG', apps: ['NoVPN Android', 'Happ'], firstSeen: new Date(Date.now() - 9 * 86400000).toISOString(), lastSeen: new Date(Date.now() - 4 * 60000).toISOString(), state: 'ok', counted: true },
+  { key: 'h:w1', title: 'Компьютер с Windows', apps: ['NoVPN Windows'], firstSeen: new Date(Date.now() - 20 * 86400000).toISOString(), lastSeen: new Date(Date.now() - 2 * 3600000).toISOString(), state: 'ok', counted: true },
+  { key: 'h:p3', title: 'iPhone 15 Pro', apps: ['Happ'], firstSeen: new Date(Date.now() - 86400000).toISOString(), lastSeen: new Date(Date.now() - 3600000).toISOString(), state: 'over', counted: false },
+];
+function mockDevicesSummary(): UserDevicesSummary {
+  const used = mockAppDevices.filter((d) => d.counted).length;
+  return { devices: mockAppDevices.map((d) => ({ ...d, apps: [...d.apps] })), awg: 0, used, limit: 2 };
+}
 
 export const mockApi: ApiClient = {
   async getInitialData(): Promise<BootstrapData> {
@@ -798,18 +811,18 @@ export const mockApi: ApiClient = {
     mockGroupRules.delete(name);
     return { ok: true };
   },
-  async previewGroup(name: string, rules?: GroupRules) {
+  async previewGroup(name: string, rules?: GroupRules, only?: GroupRuleKey[]) {
     await wait(80);
-    const r = rules ?? mockGroupRules.get(name) ?? {};
+    const r = pickGroupRules(rules ?? mockGroupRules.get(name) ?? {}, only);
     return {
       people: state.users
         .filter((u) => u.category === name)
         .map((u) => ({ userId: u.id, name: u.name, changes: groupDiff(u, r).map((k) => GROUP_RULE_LABELS[k]), revokeConfigs: 0 })),
     };
   },
-  async applyGroup(name: string, rules?: GroupRules) {
+  async applyGroup(name: string, rules?: GroupRules, only?: GroupRuleKey[]) {
     await wait(120);
-    const r = effectiveGroupRules(rules ?? mockGroupRules.get(name) ?? {});
+    const r = effectiveGroupRules(pickGroupRules(rules ?? mockGroupRules.get(name) ?? {}, only));
     if (rules) mockGroupRules.set(name, rules);
     let changed = 0;
     for (const u of state.users) {
@@ -834,6 +847,29 @@ export const mockApi: ApiClient = {
         { app: 'Happ 3.13.0', ua: 'Happ/3.13.0', hwid: 'f00d42', model: 'iPhone15,2', os: 'iOS 18.1', firstSeen: new Date(now - 30 * 86400000).toISOString(), lastSeen: new Date(now - 3 * 3600000).toISOString(), hits: 57 },
       ],
     };
+  },
+  async getUserAppDevices(_id: string) {
+    await wait(120);
+    return mockDevicesSummary();
+  },
+  async setUserAppDeviceState(_id: string, key: string, state: 'ok' | 'off') {
+    await wait(120);
+    const d = mockAppDevices.find((x) => x.key === key);
+    if (d) { d.state = state; d.counted = state === 'ok'; }
+    return { ok: true as const, summary: mockDevicesSummary() };
+  },
+  async forgetUserAppDevice(_id: string, key: string) {
+    await wait(120);
+    const i = mockAppDevices.findIndex((x) => x.key === key);
+    if (i >= 0) mockAppDevices.splice(i, 1);
+    return { ok: true as const, summary: mockDevicesSummary() };
+  },
+  async getMyAppDevices() {
+    await wait(120);
+    return mockDevicesSummary();
+  },
+  async setMyAppDeviceState(key: string, state: 'ok' | 'off') {
+    return this.setUserAppDeviceState('', key, state);
   },
   async getUserDiag(_id: string) {
     await wait(150);

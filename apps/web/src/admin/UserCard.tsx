@@ -13,6 +13,7 @@ import { dateShort, daysLeft, gb, rel, DAY_MS } from '../lib/format';
 import { countActiveDevices, devStatusOf, serverAgentView, statusOf } from '../lib/status';
 import { copyText, downloadText } from '../lib/clipboard';
 import { publicBase } from '../lib/urls';
+import { AppDevicesList } from '../components/AppDevices';
 
 const CATEGORIES = ['Общие', 'Семья', 'Друзья', 'Работа', 'Админ'] as const;
 const digits = (s: string) => s.replace(/\D+/g, '');
@@ -260,8 +261,9 @@ function UserCardInner({ user }: { user: User }) {
 
   if (!data) return null;
 
-  // Лимит устройств считается только по AmneziaWG (Xray — общая подписка вне лимита).
-  const awgDevices = countActiveDevices(user.id, data.devices, 'amneziawg');
+  // Лимит устройств общий (1.7.17): приложения по подписке + конфиги AmneziaWG. Пока
+  // сервер не прислал devicesUsed (старая панель) — по-старому, только AmneziaWG.
+  const devicesUsed = user.devicesUsed ?? countActiveDevices(user.id, data.devices, 'amneziawg');
   const userDevices = data.devices.filter((d) => d.userId === user.id);
   const inactiveDevices = userDevices.filter((d) => isInactive(d));
   const history = data.history[user.id] ?? [];
@@ -477,7 +479,7 @@ function UserCardInner({ user }: { user: User }) {
 
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(5, 1fr)', gap: 12 }}>
         <StatCard label="Статус" value={statusOf(user).label} />
-        <StatCard label="Устройства AWG" value={`${awgDevices}/${user.deviceLimit ?? '∞'}`} />
+        <StatCard label="Устройства" value={`${devicesUsed}/${user.deviceLimit ?? '∞'}`} />
         {/* Квота (сбрасывается раз в месяц или копится) и реальный расход за 30 дней — разные
             вещи; раньше обе цифры шли одной строкой мелким шрифтом и путались (21.12.2026). */}
         <StatCard
@@ -680,6 +682,7 @@ function UserCardInner({ user }: { user: User }) {
         <div className="grid-2" style={{ marginTop: 4 }}>
           <div className="field">
             <span className="field-label">Лимит устройств</span>
+            <span className="small muted" style={{ marginTop: -2 }}>Все приложения (Happ, NoVPN и др.) и конфиги AmneziaWG вместе.</span>
             <div className="chip-row">
               <Chip label="1" active={dlMode === '1'} onClick={() => setDlMode('1')} />
               <Chip label="10" active={dlMode === '10'} onClick={() => setDlMode('10')} />
@@ -1038,8 +1041,10 @@ function UserCardInner({ user }: { user: User }) {
         <span className="small muted">Привязка выполняется пользователем через бота.</span>
       </Panel>
 
+      <AppDevicesPanel userId={user.id} />
+
       <Panel
-        title="Приложения и устройства"
+        title="Все приложения подробно"
         extra={
           <button
             className="btn btn-outline btn-sm"
@@ -1056,9 +1061,8 @@ function UserCardInner({ user }: { user: User }) {
         {clientsOpen ? (
           <>
             <div className="body small muted" style={{ marginBottom: 10 }}>
-              Какие приложения забирают подписку человека. Happ и NoVPN присылают модель телефона и
-              его код (HWID) — так видно отдельные устройства; остальные различаются только по
-              названию приложения.
+              Каждое приложение, забиравшее подписку, с версией, моделью и кодом (HWID) — как его
+              видит панель. Выше эти записи собраны в устройства.
             </div>
             {clientsErr ? <div className="notice notice-red small">{clientsErr}</div> : null}
             {clientsLoading && clients === null ? (
@@ -1154,5 +1158,22 @@ function UserCardInner({ user }: { user: User }) {
         )}
       </Panel>
     </div>
+  );
+}
+
+/** Устройства человека для общего лимита: что работает, что отключено, кого не пустили. */
+function AppDevicesPanel({ userId }: { userId: string }) {
+  const { showToast, showConfirm } = useApp();
+  return (
+    <Panel title="Устройства">
+      <AppDevicesList
+        load={() => api.getUserAppDevices(userId)}
+        setState={(key, state) => api.setUserAppDeviceState(userId, key, state)}
+        forget={(key) => api.forgetUserAppDevice(userId, key)}
+        showToast={showToast}
+        confirm={(title, text, onConfirm) => showConfirm({ title, text, confirmLabel: 'Убрать', onConfirm })}
+        audience="admin"
+      />
+    </Panel>
   );
 }

@@ -2,10 +2,10 @@
 // прежняя «категория» человека; правила подставляются в форму, когда человека заводят в
 // группу, и применяются ко всем участникам кнопкой — с предпросмотром, кому что изменится.
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { GroupApplyPreview, GroupRules, ProxyType, Server, User, UserGroup } from '@novpn/shared';
-import { GROUP_RULE_LABELS, effectiveGroupRules, groupDiff, hasGroupRules } from '@novpn/shared';
+import type { GroupApplyPreview, GroupRuleKey, GroupRules, ProxyType, Server, User, UserGroup } from '@novpn/shared';
+import { GROUP_RULE_LABELS, changedGroupRuleKeys, effectiveGroupRules, groupDiff, hasGroupRules, setGroupRuleKeys } from '@novpn/shared';
 import { useApp } from '../store/AppStore';
 import { api } from '../api';
 import { Chip, EmptyState, Panel, ScreenHeader, Toggle } from '../components/ui';
@@ -99,7 +99,7 @@ export function Groups() {
               );
             })}
           </div>
-          {current ? <GroupEditor key={`${current.name}|${JSON.stringify(current.rules)}`} group={current} onRenamed={setSel} goUser={(id) => goAdmin('user-card', { userId: id })} /> : null}
+          {current ? <GroupEditor key={current.name} group={current} onRenamed={setSel} goUser={(id) => goAdmin('user-card', { userId: id })} /> : null}
         </div>
       )}
     </>
@@ -119,14 +119,24 @@ function GroupEditor({ group, onRenamed, goUser }: { group: UserGroup; onRenamed
   const [draft, setDraft] = useState<GroupRules>({ ...group.rules });
   const [busy, setBusy] = useState<string | null>(null);
   const [preview, setPreview] = useState<GroupApplyPreview | null>(null);
+  // «Что применить»: null — окно применения закрыто. baseline — правила, какими они были
+  // до правок в этой форме (после применения — уже применённые), от них считаем «изменённое».
+  const [scope, setScope] = useState<GroupRuleKey[] | null>(null);
+  const [baseline, setBaseline] = useState<GroupRules>(group.rules);
+  const previewSeq = useRef(0);
   const [rename, setRename] = useState(group.name);
   const [trafRaw, setTrafRaw] = useState(group.rules.trafficLimitGb != null ? String(group.rules.trafficLimitGb) : '');
   const [devRaw, setDevRaw] = useState(group.rules.deviceLimit != null ? String(group.rules.deviceLimit) : '');
   const dirty = JSON.stringify(draft) !== JSON.stringify(group.rules);
   const eff = effectiveGroupRules(draft);
+  const allKeys = setGroupRuleKeys(draft);
+  const changedKeys = changedGroupRuleKeys(baseline, draft);
+  const partialChange = changedKeys.length > 0 && changedKeys.length < allKeys.length;
+  const sameKeys = (a: GroupRuleKey[], b: GroupRuleKey[]) => a.length === b.length && a.every((k) => b.includes(k));
 
   const set = <K extends keyof GroupRules>(k: K, v: GroupRules[K] | undefined) => {
     setPreview(null);
+    setScope(null);
     setDraft((d) => {
       const n = { ...d };
       if (v === undefined) delete n[k];
@@ -152,23 +162,45 @@ function GroupEditor({ group, onRenamed, goUser }: { group: UserGroup; onRenamed
       setBusy(null);
     }
   };
-  const askPreview = async () => {
+  // Выбор «все правила» уходит без списка — так сервер применит и правила, добавленные позже.
+  const onlyOf = (sel: GroupRuleKey[]) => (sameKeys(sel, allKeys) ? undefined : sel);
+  const loadPreview = async (sel: GroupRuleKey[]) => {
     if (!hasGroupRules(draft)) return showToast('Задайте хотя бы одно правило');
+    const seq = ++previewSeq.current;
+    setScope(sel);
+    setPreview(null);
+    if (!sel.length) return;
     setBusy('preview');
     try {
-      setPreview(await api.previewGroup(group.name, draft));
+      const pv = await api.previewGroup(group.name, draft, onlyOf(sel));
+      if (seq === previewSeq.current) setPreview(pv);
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Не удалось посчитать');
     } finally {
-      setBusy(null);
+      if (seq === previewSeq.current) setBusy(null);
     }
   };
+  // По кнопке «Применить ко всем»: если в форме поменяли часть правил — сначала предлагаем только их.
+  const openApply = () => void loadPreview(partialChange ? changedKeys : allKeys);
+  const closeApply = () => {
+    previewSeq.current += 1;
+    setScope(null);
+    setPreview(null);
+    setBusy(null);
+  };
   const apply = async () => {
+    if (!scope?.length) return;
     setBusy('apply');
     try {
-      const r = await api.applyGroup(group.name, draft);
+      const r = await api.applyGroup(group.name, draft, onlyOf(scope));
       await reload();
+      setBaseline((b) => {
+        const n: GroupRules = { ...b };
+        for (const k of scope) (n as Record<string, unknown>)[k] = draft[k];
+        return n;
+      });
       setPreview(null);
+      setScope(null);
       showToast(
         `Применено: изменено у ${r.changed} ${plural(r.changed, 'человека', 'человек', 'человек')}` +
           (r.revoked ? `, снято конфигов: ${r.revoked}` : '') +
@@ -218,8 +250,8 @@ function GroupEditor({ group, onRenamed, goUser }: { group: UserGroup; onRenamed
             <button className="btn btn-outline btn-sm" disabled={!dirty || !!busy} onClick={() => void save()}>
               {busy === 'save' ? 'Сохраняем…' : 'Сохранить правила'}
             </button>
-            <button className="btn btn-primary btn-sm" disabled={!members.length || !!busy} onClick={() => void askPreview()}>
-              {busy === 'preview' ? 'Считаем…' : `Применить ко всем (${members.length})`}
+            <button className="btn btn-primary btn-sm" disabled={!members.length || !!busy} onClick={openApply}>
+              {busy === 'preview' && !scope ? 'Считаем…' : `Применить ко всем (${members.length})`}
             </button>
           </div>
         }
@@ -265,7 +297,7 @@ function GroupEditor({ group, onRenamed, goUser }: { group: UserGroup; onRenamed
           <OnOff value={draft.fullAccess === true} onChange={(v) => set('fullAccess', v)} />
         </RuleRow>
 
-        <RuleRow label="Лимит устройств (Amnezia)" on={mode('deviceLimit') === 'set'} onToggle={(v) => set('deviceLimit', v ? null : undefined)}>
+        <RuleRow label="Лимит устройств" on={mode('deviceLimit') === 'set'} onToggle={(v) => set('deviceLimit', v ? null : undefined)}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <Chip size="sm" label="∞" active={draft.deviceLimit === null} onClick={() => { setDevRaw(''); set('deviceLimit', null); }} />
             <input
@@ -301,10 +333,32 @@ function GroupEditor({ group, onRenamed, goUser }: { group: UserGroup; onRenamed
           </div>
         </RuleRow>
 
-        {preview ? (
+        {scope ? (
           <div className="notice small" style={{ marginTop: 12 }}>
-            {changing.length === 0 ? (
-              <div>У всех {members.length} уже так — менять нечего.</div>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>Что применить людям группы</div>
+            {partialChange ? (
+              <div className="chip-row" style={{ marginBottom: 6, flexWrap: 'wrap' }}>
+                <Chip size="sm" label={`Только изменённое (${changedKeys.length})`} active={sameKeys(scope, changedKeys)} onClick={() => void loadPreview(changedKeys)} />
+                <Chip size="sm" label={`Все правила группы (${allKeys.length})`} active={sameKeys(scope, allKeys)} onClick={() => void loadPreview(allKeys)} />
+              </div>
+            ) : null}
+            <div className="chip-row" style={{ marginBottom: 6, flexWrap: 'wrap' }}>
+              {allKeys.map((k) => (
+                <Chip
+                  key={k} size="sm" label={`${scope.includes(k) ? '✓ ' : ''}${GROUP_RULE_LABELS[k]}`} active={scope.includes(k)}
+                  onClick={() => void loadPreview(scope.includes(k) ? scope.filter((x) => x !== k) : allKeys.filter((x) => x === k || scope.includes(x)))}
+                />
+              ))}
+            </div>
+            <div className="muted" style={{ marginBottom: 8 }}>
+              Невыбранные правила у людей останутся как есть. В самой группе сохранятся все правила формы.
+            </div>
+            {!scope.length ? (
+              <div style={{ marginBottom: 8 }}>Выберите хотя бы одно правило.</div>
+            ) : !preview ? (
+              <div className="muted" style={{ marginBottom: 8 }}>Считаем…</div>
+            ) : changing.length === 0 ? (
+              <div style={{ marginBottom: 8 }}>У всех {members.length} уже так — менять нечего.</div>
             ) : (
               <>
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>
@@ -319,14 +373,16 @@ function GroupEditor({ group, onRenamed, goUser }: { group: UserGroup; onRenamed
                     </li>
                   ))}
                 </ul>
-                <div className="row" style={{ gap: 8 }}>
-                  <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => void apply()}>
-                    {busy === 'apply' ? 'Применяем…' : 'Подтвердить'}
-                  </button>
-                  <button className="btn btn-outline btn-sm" onClick={() => setPreview(null)}>Отмена</button>
-                </div>
               </>
             )}
+            <div className="row" style={{ gap: 8 }}>
+              {preview && changing.length ? (
+                <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => void apply()}>
+                  {busy === 'apply' ? 'Применяем…' : 'Подтвердить'}
+                </button>
+              ) : null}
+              <button className="btn btn-outline btn-sm" onClick={closeApply}>{preview && changing.length ? 'Отмена' : 'Закрыть'}</button>
+            </div>
           </div>
         ) : null}
       </Panel>

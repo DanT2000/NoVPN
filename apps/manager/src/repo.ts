@@ -28,6 +28,7 @@ import type {
   ServerPorts,
   ServerRelay,
   SubClient,
+  UserDevicesSummary,
   Announcement,
   AnnouncementInput,
   TelegramSettings,
@@ -39,6 +40,7 @@ import { relayRemark } from '@novpn/shared';
 import { config } from './config.js';
 import { db, getSetting, setSetting } from './db.js';
 import { analyzeShape } from './lib/routingJson.js';
+import { admitVerdict, countedDevices, groupDevices, type AdmitVerdict, type ClientRow, type ClientState } from './lib/devices.js';
 import { detectSourceFormat } from './lib/routingConvert.js';
 import { decryptSecret, encConf, decConf } from './lib/crypto.js';
 import { domainKey } from './lib/domain.js';
@@ -57,9 +59,11 @@ export const newId = (prefix: string) => `${prefix}_${crypto.randomBytes(6).toSt
 export function listUsers(): User[] {
   const t30 = getUsersTraffic30();
   const tm = getUsersTrafficMonths();
+  const dev = getUsersDevicesUsed();
   return (db.prepare('SELECT * FROM users WHERE deleted_at IS NULL ORDER BY created_at DESC').all() as any[]).map((r) => ({
     ...rowToUser(r),
     traffic30Gb: t30[r.id] ?? 0,
+    devicesUsed: dev[r.id] ?? 0,
     trafficMonthGb: tm[r.id]?.cur ?? 0,
     trafficPrevMonthGb: tm[r.id]?.prev ?? 0,
   }));
@@ -68,7 +72,7 @@ export function getUser(id: string): User | null {
   const r = db.prepare('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL').get(id) as any;
   if (!r) return null;
   const tm = getUsersTrafficMonths(id)[id];
-  return { ...rowToUser(r), traffic30Gb: getUsersTraffic30()[id] ?? 0, trafficMonthGb: tm?.cur ?? 0, trafficPrevMonthGb: tm?.prev ?? 0 };
+  return { ...rowToUser(r), traffic30Gb: getUsersTraffic30()[id] ?? 0, devicesUsed: countUserDevices(id), trafficMonthGb: tm?.cur ?? 0, trafficPrevMonthGb: tm?.prev ?? 0 };
 }
 export function getUserByCode(code: string): User | null {
   const r = db.prepare('SELECT * FROM users WHERE code = ? AND deleted_at IS NULL').get(code) as any;
@@ -2181,16 +2185,19 @@ export function deleteAnnouncement(id: string): boolean {
 export function recordSubClient(
   userId: string,
   c: { app: string; ua: string | null; hwid: string | null; model: string | null; os: string | null },
+  state: ClientState = 'ok',
 ): void {
   const now = nowIso();
   db.prepare(
-    `INSERT INTO sub_clients(user_id, client_key, app, ua, hwid, model, os, first_seen, last_seen, hits)
-     VALUES(@userId, @key, @app, @ua, @hwid, @model, @os, @now, @now, 1)
+    `INSERT INTO sub_clients(user_id, client_key, app, ua, hwid, model, os, first_seen, last_seen, hits, state)
+     VALUES(@userId, @key, @app, @ua, @hwid, @model, @os, @now, @now, 1, @state)
      ON CONFLICT(user_id, client_key) DO UPDATE SET app = excluded.app, ua = excluded.ua,
        model = COALESCE(excluded.model, model), os = COALESCE(excluded.os, os),
-       last_seen = excluded.last_seen, hits = hits + 1`,
-  ).run({ userId, key: c.hwid ? `h:${c.hwid}` : `u:${c.ua ?? ''}`, app: c.app, ua: c.ua, hwid: c.hwid, model: c.model, os: c.os, now });
+       last_seen = excluded.last_seen, hits = hits + 1, state = excluded.state`,
+  ).run({ userId, key: subClientKey(c), app: c.app, ua: c.ua, hwid: c.hwid, model: c.model, os: c.os, now, state });
 }
+
+export const subClientKey = (c: { hwid: string | null; ua: string | null }): string => (c.hwid ? `h:${c.hwid}` : `u:${c.ua ?? ''}`);
 
 export function listSubClients(userId: string): SubClient[] {
   return (
@@ -2198,6 +2205,108 @@ export function listSubClients(userId: string): SubClient[] {
       .prepare('SELECT app, ua, hwid, model, os, first_seen, last_seen, hits FROM sub_clients WHERE user_id = ? ORDER BY last_seen DESC LIMIT 50')
       .all(userId) as Array<{ app: string; ua: string | null; hwid: string | null; model: string | null; os: string | null; first_seen: string; last_seen: string; hits: number }>
   ).map((r) => ({ app: r.app, ua: r.ua, hwid: r.hwid, model: r.model, os: r.os, firstSeen: r.first_seen, lastSeen: r.last_seen, hits: r.hits }));
+}
+
+// ── общий лимит устройств (приложения по подписке + AmneziaWG) ──
+
+/** Все записи приложений человека — сырьё для сборки устройств (lib/devices). */
+export function listSubClientRows(userId: string): ClientRow[] {
+  return (
+    db
+      .prepare('SELECT client_key, app, ua, hwid, model, os, state, first_seen, last_seen, hits FROM sub_clients WHERE user_id = ? ORDER BY last_seen DESC')
+      .all(userId) as Array<{ client_key: string; app: string; ua: string | null; hwid: string | null; model: string | null; os: string | null; state: string; first_seen: string; last_seen: string; hits: number }>
+  ).map((r) => ({
+    key: r.client_key,
+    app: r.app,
+    ua: r.ua,
+    hwid: r.hwid,
+    model: r.model,
+    os: r.os,
+    state: r.state === 'off' || r.state === 'over' ? r.state : 'ok',
+    firstSeen: r.first_seen,
+    lastSeen: r.last_seen,
+    hits: r.hits,
+  }));
+}
+
+/** Занято мест в лимите: устройства с приложениями (за 30 дней) + активные конфиги AmneziaWG. */
+export function countUserDevices(userId: string): number {
+  return countedDevices(groupDevices(listSubClientRows(userId))).length + countActiveDevices(userId, 'amneziawg');
+}
+
+/** Занято мест у всех людей разом (для списка): два запроса вместо двух на человека. */
+export function getUsersDevicesUsed(): Record<string, number> {
+  const rows = db
+    .prepare('SELECT user_id, client_key, app, hwid, model, state, first_seen, last_seen FROM sub_clients')
+    .all() as Array<{ user_id: string; client_key: string; app: string; hwid: string | null; model: string | null; state: string; first_seen: string; last_seen: string }>;
+  const by = new Map<string, ClientRow[]>();
+  for (const r of rows) {
+    const list = by.get(r.user_id) ?? [];
+    list.push({ key: r.client_key, app: r.app, hwid: r.hwid, model: r.model, state: r.state === 'off' || r.state === 'over' ? r.state : 'ok', firstSeen: r.first_seen, lastSeen: r.last_seen });
+    by.set(r.user_id, list);
+  }
+  const out: Record<string, number> = {};
+  for (const [uid, list] of by) out[uid] = countedDevices(groupDevices(list)).length;
+  const awg = db.prepare("SELECT user_id, COUNT(*) AS n FROM devices WHERE is_active = 1 AND protocol = 'amneziawg' GROUP BY user_id").all() as Array<{ user_id: string; n: number }>;
+  for (const a of awg) out[a.user_id] = (out[a.user_id] ?? 0) + a.n;
+  return out;
+}
+
+/** Устройства человека для карточки и личного кабинета. */
+export function userDevicesSummary(userId: string): UserDevicesSummary {
+  const groups = groupDevices(listSubClientRows(userId));
+  const counted = new Set(countedDevices(groups));
+  const awg = countActiveDevices(userId, 'amneziawg');
+  const user = getUser(userId);
+  return {
+    devices: groups.map((g) => ({ key: g.key, title: g.title, apps: g.apps, firstSeen: g.firstSeen, lastSeen: g.lastSeen, state: g.state, counted: counted.has(g) })),
+    awg,
+    used: counted.size + awg,
+    limit: user?.deviceLimit ?? null,
+  };
+}
+
+/**
+ * Пустить ли приложение, забирающее подписку (и отметить его). Новое устройство сверх лимита
+ * записывается как «не пустили» (видно в карточке), но места не занимает.
+ */
+export function admitSubClient(
+  userId: string,
+  c: { app: string; ua: string | null; hwid: string | null; model: string | null; os: string | null },
+  limit: number | null,
+): AdmitVerdict {
+  return db.transaction((): AdmitVerdict => {
+    const verdict = admitVerdict(listSubClientRows(userId), c, countActiveDevices(userId, 'amneziawg'), limit);
+    recordSubClient(userId, c, verdict);
+    return verdict;
+  })();
+}
+
+/** Отключить/включить устройство (все его приложения). Включение сверх лимита — отказ. */
+export function setUserDeviceState(userId: string, key: string, state: 'ok' | 'off'): { ok: true } | { ok: false; reason: 'not_found' | 'limit' } {
+  return db.transaction(() => {
+    const groups = groupDevices(listSubClientRows(userId));
+    const g = groups.find((x) => x.rows.some((r) => r.key === key));
+    if (!g) return { ok: false as const, reason: 'not_found' as const };
+    if (state === 'ok') {
+      const limit = getUser(userId)?.deviceLimit ?? null;
+      const others = countedDevices(groups).filter((x) => x !== g).length + countActiveDevices(userId, 'amneziawg');
+      if (limit != null && others >= limit) return { ok: false as const, reason: 'limit' as const };
+    }
+    const upd = db.prepare('UPDATE sub_clients SET state = ?, last_seen = CASE WHEN ? = \'ok\' THEN ? ELSE last_seen END WHERE user_id = ? AND client_key = ?');
+    const now = nowIso();
+    for (const r of g.rows) upd.run(state, state, now, userId, r.key);
+    return { ok: true as const };
+  })();
+}
+
+/** Убрать устройство из списка (место освобождается; заберёт подписку снова — появится заново). */
+export function forgetUserDevice(userId: string, key: string): boolean {
+  const g = groupDevices(listSubClientRows(userId)).find((x) => x.rows.some((r) => r.key === key));
+  if (!g) return false;
+  const del = db.prepare('DELETE FROM sub_clients WHERE user_id = ? AND client_key = ?');
+  for (const r of g.rows) del.run(userId, r.key);
+  return true;
 }
 
 // ── нагрузка серверов (CPU/ОЗУ/диск/сеть) ──
@@ -2350,6 +2459,7 @@ export function toPublicUserView(u: User): PublicUserView {
     allowedProtocols: u.allowedProtocols, isActive: u.isActive,
     telegramLinked: !!u.telegram, codeLoginUntil: u.codeLoginUntil,
     appOnly: u.appOnly === true,
+    devicesUsed: u.devicesUsed ?? 0,
   };
 }
 

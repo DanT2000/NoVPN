@@ -59,3 +59,28 @@ export function groupDiff(u: Partial<UserRuleFields>, rawRules: GroupRules): Gro
 export function hasGroupRules(rules: GroupRules | null | undefined): boolean {
   return !!rules && GROUP_RULE_KEYS.some((k) => rules[k] !== undefined);
 }
+
+/** Правила, которые группа задаёт (по порядку показа). */
+export function setGroupRuleKeys(rules: GroupRules): GroupRuleKey[] {
+  return GROUP_RULE_KEYS.filter((k) => rules[k] !== undefined);
+}
+
+/** Только выбранные правила группы (для «Применить только изменённое»). Без списка — все. */
+export function pickGroupRules(rules: GroupRules, only?: readonly GroupRuleKey[] | null): GroupRules {
+  if (!only) return rules;
+  const out: GroupRules = {};
+  for (const k of GROUP_RULE_KEYS) if (only.includes(k) && rules[k] !== undefined) (out as Record<string, unknown>)[k] = rules[k];
+  return out;
+}
+
+/** Какие заданные правила `after` отличаются от `before` — «что поменяли в форме». */
+export function changedGroupRuleKeys(before: GroupRules, after: GroupRules): GroupRuleKey[] {
+  const norm = (v: unknown) => (Array.isArray(v) ? JSON.stringify([...v].sort()) : JSON.stringify(v ?? null));
+  return setGroupRuleKeys(after).filter((k) => before[k] === undefined || norm(before[k]) !== norm(after[k]));
+}
+
+/** Разобрать список правил из запроса: неизвестное отбрасывается, не массив — «все». */
+export function parseGroupRuleKeys(v: unknown): GroupRuleKey[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  return GROUP_RULE_KEYS.filter((k) => v.includes(k));
+}

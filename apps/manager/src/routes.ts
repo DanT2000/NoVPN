@@ -12,7 +12,8 @@ import type {
   TelegramSettings,
   User,
 } from '@novpn/shared';
-import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf } from '@novpn/shared';
+import type { AdmitVerdict } from './lib/devices.js';
+import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, parseGroupRuleKeys, pickGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf } from '@novpn/shared';
 import type { ProxyFallback, GroupRules, GroupApplyPreview, Server, ServerRelay } from '@novpn/shared';
 import { config } from './config.js';
 import { requireAdmin, requireUserOrAdmin } from './middleware/auth.js';
@@ -275,7 +276,8 @@ router.get('/sub/:token', (req, res) => {
     );
   }
 
-  noteSubClient(u.id, req as never);
+  const dv = admitClient(u, req as never);
+  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'links', deviceDenial(dv, u.deviceLimit));
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'links');
   // Заголовки, которые читают клиенты подписок.
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -343,23 +345,24 @@ export const APP_ONLY_TITLE = '⚠ Подключайтесь через при�
 
 /** Вместо конфигов — один нерабочий профиль, чьё название и есть сообщение (его видно в
  *  списке серверов любого приложения), плюс объявление подписки для Happ. */
-function sendAppOnlyStub(res: import('express').Response, req: Request, kind: 'links' | 'json'): void {
+function sendAppOnlyStub(res: import('express').Response, req: Request, kind: 'links' | 'json', msg?: { title: string; text: string }): void {
   const download = `${repo.publicBaseUrl(reqOrigin(req))}/download`;
+  const title = msg?.title ?? APP_ONLY_TITLE;
   res.setHeader('Content-Type', kind === 'json' ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('Profile-Title', `base64:${Buffer.from(repo.brandName(), 'utf8').toString('base64')}`);
   res.setHeader('Profile-Update-Interval', '12');
-  const note = `Этой подпиской пользуйтесь только в приложении NoVPN. Скачать: ${download}`;
+  const note = msg?.text ?? `Этой подпиской пользуйтесь только в приложении NoVPN. Скачать: ${download}`;
   res.setHeader('announce', `base64:${Buffer.from(note.slice(0, 200), 'utf8').toString('base64')}`);
   const uuid = '00000000-0000-4000-8000-000000000000';
   if (kind === 'links') {
-    const link = `vless://${uuid}@127.0.0.1:1?encryption=none&security=none&type=tcp#${encodeURIComponent(APP_ONLY_TITLE)}`;
+    const link = `vless://${uuid}@127.0.0.1:1?encryption=none&security=none&type=tcp#${encodeURIComponent(title)}`;
     res.send(Buffer.from(link, 'utf8').toString('base64'));
     return;
   }
   res.send(
     JSON.stringify({
-      remarks: APP_ONLY_TITLE,
+      remarks: title,
       log: { loglevel: 'warning' },
       outbounds: [
         { tag: 'proxy', protocol: 'vless', settings: { vnext: [{ address: '127.0.0.1', port: 1, users: [{ id: uuid, encryption: 'none' }] }] } },
@@ -438,19 +441,50 @@ function setHappAnnounce(res: import('express').Response, req: { headers: Record
  *  учёта не должен мешать выдаче подписки. Наше приложение учитываем только по meta.json
  *  (fromMeta): версию и HWID оно шлёт лишь туда — чужим панелям подписок их знать не
  *  нужно, — а его же скачивания подписки дали бы вторую, безымянную строку. */
-function noteSubClient(userId: string, req: { headers: Record<string, unknown> }, fromMeta = false): void {
+/**
+ * Отметить приложение, забравшее подписку, и решить, пускать ли его (общий лимит устройств,
+ * 1.7.17). Наше приложение под своим UA на обычных адресах не отмечаем — его считает meta.json.
+ * Сбой учёта никого не запирает: 'ok'.
+ */
+function admitClient(
+  u: { id: string; deviceLimit?: number | null; appOnly?: boolean },
+  req: { headers: Record<string, unknown> },
+  fromMeta = false,
+): AdmitVerdict {
   try {
     const one = (k: string): string | null => {
       const v = String(req.headers[k] ?? '').trim();
       return v ? v.slice(0, 120) : null;
     };
     const ua = one('user-agent');
-    if (!fromMeta && ua === OWN_APP_UA) return;
+    if (!fromMeta && ua === OWN_APP_UA) return 'ok';
     const os = [one('x-device-os'), one('x-ver-os')].filter(Boolean).join(' ') || null;
-    repo.recordSubClient(userId, { app: subAppName(ua, one('x-novpn-app')), ua, hwid: one('x-hwid'), model: one('x-device-model'), os });
+    const c = { app: subAppName(ua, one('x-novpn-app')), ua, hwid: one('x-hwid'), model: one('x-device-model'), os };
+    // «Только приложение NoVPN»: чужое получит заглушку — в списке видно, места не занимает.
+    if (appOnlyBlocks(u, req)) {
+      const cur = repo.listSubClientRows(u.id).find((r) => r.key === repo.subClientKey(c));
+      repo.recordSubClient(u.id, c, cur?.state === 'off' ? 'off' : 'over');
+      return 'ok';
+    }
+    return repo.admitSubClient(u.id, c, u.deviceLimit ?? null);
   } catch {
-    /* учёт — не главное */
+    return 'ok';
   }
+}
+
+/** Текст отказа по устройству — для нашего приложения (meta.json) и заглушки чужим. */
+function deviceDenial(v: Exclude<AdmitVerdict, 'ok'>, limit: number | null | undefined): { type: string; title: string; text: string } {
+  if (v === 'off')
+    return {
+      type: 'device_off',
+      title: '⚠ Устройство отключено',
+      text: 'Это устройство отключено в личном кабинете. Включить его можно там же или попросить администратора.',
+    };
+  return {
+    type: 'devices',
+    title: '⚠ Лимит устройств исчерпан',
+    text: `Достигнут лимит устройств (${limit ?? '—'}). Отключите ненужное устройство в личном кабинете или напишите администратору.`,
+  };
 }
 
 /** Клиент, который умеет забирать базу маршрутизации DAT-файлами (Happ), получает
@@ -645,7 +679,8 @@ router.get('/sub/:token/full', (req, res) => {
   const entries = (overQuota ? [] : repo.subscriptionXrayEntries(u.id)).reverse();
   const geoDat = wantsGeoDat(req as never);
   const thirdParty = isThirdPartyClient(req as never) && !u.fullAccess;
-  noteSubClient(u.id, req as never);
+  const dv = admitClient(u, req as never);
+  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'json', deviceDenial(dv, u.deviceLimit));
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'json');
   const parts: string[] = [];
   // Включён ли «Доступ в локалку» хоть у одного сервера подписки: тогда для Happ
@@ -715,7 +750,11 @@ router.get('/sub/:token/meta.json', (req, res) => {
     return res.status(403).json(err('expired', 'Срок действия доступа истёк.'));
   if (u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb)
     return res.status(403).json(err('traffic', 'Лимит трафика исчерпан.'));
-  noteSubClient(u.id, req as never, true);
+  const dv = admitClient(u, req as never, true);
+  if (dv !== 'ok') {
+    const d = deviceDenial(dv, u.deviceLimit);
+    return res.status(403).json(err(d.type, d.text));
+  }
   void ensureXrayOnAllowedServers(u).catch(() => {});
   const origin = reqOrigin(req as never);
   const token = String(req.params.token);
@@ -928,6 +967,57 @@ router.get('/api/admin/users/:id/clients', requireAdmin, (req, res) => {
   res.json({ clients: repo.listSubClients(u.id) });
 });
 
+// ── общий лимит устройств: список и «отключить/включить/убрать» (1.7.17) ──
+
+/** Отключить/включить устройство человека — общее для админа и личного кабинета. */
+function setAppDeviceState(userId: string, key: string, state: unknown, who: 'admin' | 'self'): { status: number; body: unknown } {
+  if (state !== 'ok' && state !== 'off') return { status: 400, body: err('bad_state', 'Состояние — ok или off.') };
+  const title = repo.userDevicesSummary(userId).devices.find((d) => d.key === key)?.title ?? 'устройство';
+  const r = repo.setUserDeviceState(userId, key, state);
+  if (!r.ok) {
+    return r.reason === 'limit'
+      ? { status: 409, body: err('devices', 'Места в лимите устройств нет — сначала отключите другое устройство.') }
+      : { status: 404, body: err('not_found', 'Устройство не найдено.') };
+  }
+  const by = who === 'admin' ? 'администратором' : 'в личном кабинете';
+  repo.addHistory(userId, `Устройство «${title}» ${state === 'off' ? 'отключено' : 'включено'} ${by}`);
+  return { status: 200, body: { ok: true, summary: repo.userDevicesSummary(userId) } };
+}
+
+router.get('/api/admin/users/:id/app-devices', requireAdmin, (req, res) => {
+  const u = repo.getUser(req.params.id!);
+  if (!u) return res.status(404).json(err('not_found', 'Пользователь не найден.'));
+  res.json(repo.userDevicesSummary(u.id));
+});
+
+router.post('/api/admin/users/:id/app-devices/state', requireAdmin, (req, res) => {
+  const u = repo.getUser(req.params.id!);
+  if (!u) return res.status(404).json(err('not_found', 'Пользователь не найден.'));
+  const r = setAppDeviceState(u.id, String(req.body?.key ?? ''), req.body?.state, 'admin');
+  res.status(r.status).json(r.body);
+});
+
+router.delete('/api/admin/users/:id/app-devices', requireAdmin, (req, res) => {
+  const u = repo.getUser(req.params.id!);
+  if (!u) return res.status(404).json(err('not_found', 'Пользователь не найден.'));
+  if (!repo.forgetUserDevice(u.id, String(req.query.key ?? ''))) return res.status(404).json(err('not_found', 'Устройство не найдено.'));
+  res.json({ ok: true, summary: repo.userDevicesSummary(u.id) });
+});
+
+// Личный кабинет: свои устройства. Только вошедший человек (админ — через карточку).
+router.get('/api/public/app-devices', requireUserOrAdmin, (req, res) => {
+  const uid = req.session?.userId;
+  if (!uid) return res.status(400).json(err('no_user', 'Откройте личный кабинет по своей ссылке.'));
+  res.json(repo.userDevicesSummary(uid));
+});
+
+router.post('/api/public/app-devices/state', requireUserOrAdmin, (req, res) => {
+  const uid = req.session?.userId;
+  if (!uid) return res.status(400).json(err('no_user', 'Откройте личный кабинет по своей ссылке.'));
+  const r = setAppDeviceState(uid, String(req.body?.key ?? ''), req.body?.state, 'self');
+  res.status(r.status).json(r.body);
+});
+
 // Отчёт клиента о резервном расходе: внешние серверы мы по SSH не опрашиваем,
 // поэтому сколько трафика ушло через резерв, знает только приложение. Присылает
 // host сервера и байты за интервал; подписку сопоставляем по host на бэкенде.
@@ -974,7 +1064,8 @@ router.get('/sub/:token/server/:id/full', (req, res) => {
   }
   // ?profile=full — отдельный импорт профиля «Полный VPN» (только если он положен).
   const wanted = String(req.query.profile ?? '') === 'full' ? 'full' : 'smart';
-  noteSubClient(u.id, req as never);
+  const dv = admitClient(u, req as never);
+  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'json', deviceDenial(dv, u.deviceLimit));
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'json');
   const allowed = profilesFor(u, srv, isThirdPartyClient(req as never) && !u.fullAccess);
   const profile = allowed.includes(wanted) ? wanted : allowed[0]!;
@@ -1186,7 +1277,7 @@ router.post('/api/public/devices/:id/reissue', requireUserOrAdmin, async (req, r
         // что и новый выпуск (иначе лимит обходится реактивацией). Админ — без лимита.
         if (
           !req.session.admin && !d.isActive && d.protocol === 'amneziawg' &&
-          u.deviceLimit != null && repo.countActiveDevices(u.id, 'amneziawg') >= u.deviceLimit
+          u.deviceLimit != null && repo.countUserDevices(u.id) >= u.deviceLimit
         ) {
           return { limit: true };
         }
@@ -1224,7 +1315,7 @@ router.post('/api/public/devices/:id/reissue', requireUserOrAdmin, async (req, r
       },
     );
     if (result.limit) {
-      return res.status(403).json(err('devices', `Достигнут лимит устройств AmneziaWG (${u.deviceLimit}). Отключите другое устройство.`));
+      return res.status(403).json(err('devices', `Достигнут лимит устройств (${u.deviceLimit}). Отключите другое устройство.`));
     }
     res.json(u.appOnly && !req.session.admin ? hideIssued(result.out) : result.out);
   } catch (e) {
@@ -1647,7 +1738,9 @@ router.delete('/api/admin/groups/:name', requireAdmin, (req, res) => {
 router.post('/api/admin/groups/:name/preview', requireAdmin, (req, res) => {
   const g = repo.getGroup(String(req.params.name ?? ''));
   if (!g) return res.status(404).json(err('not_found', 'Группа не найдена.'));
-  const rules = req.body?.rules !== undefined ? repo.normGroupRules(req.body.rules) : g.rules;
+  const all = req.body?.rules !== undefined ? repo.normGroupRules(req.body.rules) : g.rules;
+  // only — «только изменённое»: применяются лишь выбранные правила, остальные у людей не трогаем.
+  const rules = pickGroupRules(all, parseGroupRuleKeys(req.body?.only));
   const preview: GroupApplyPreview = { people: repo.listGroupMembers(g.name).map((u) => previewFor(u, rules)) };
   res.json(preview);
 });
@@ -1662,6 +1755,10 @@ router.post('/api/admin/groups/:name/apply', requireAdmin, (req, res) => {
     repo.saveGroupRules(g.name, rules);
   }
   if (!hasGroupRules(rules)) return res.status(400).json(err('validation', 'У группы не задано ни одного правила.'));
+  const only = parseGroupRuleKeys(req.body?.only);
+  rules = pickGroupRules(rules, only);
+  if (!hasGroupRules(rules)) return res.status(400).json(err('validation', 'Не выбрано ни одного правила для применения.'));
+  const what = only ? `: ${only.filter((k) => rules[k] !== undefined).map((k) => GROUP_RULE_LABELS[k]).join(', ')}` : '';
   const body = bodyFromRules(rules);
   let changed = 0;
   let revoked = 0;
@@ -1675,9 +1772,9 @@ router.post('/api/admin/groups/:name/apply', requireAdmin, (req, res) => {
     }
     changed += 1;
     revoked += r.revoked;
-    repo.addHistory(u.id, `Применены правила группы «${g.name}»`);
+    repo.addHistory(u.id, `Применены правила группы «${g.name}»${what}`);
   }
-  repo.addLog(`Группа «${g.name}»: правила применены — изменено у ${changed}, снято конфигов ${revoked}${failed.length ? `; не применилось: ${failed.join('; ')}` : ''}`);
+  repo.addLog(`Группа «${g.name}»: правила применены${what} — изменено у ${changed}, снято конфигов ${revoked}${failed.length ? `; не применилось: ${failed.join('; ')}` : ''}`);
   res.json({ ok: true, changed, revoked, failed, group: repo.getGroup(g.name) });
 });
 

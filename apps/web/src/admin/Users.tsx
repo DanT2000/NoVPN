@@ -123,10 +123,10 @@ export function Users() {
   const title = `${total} ${plural(total, 'пользователь', 'пользователя', 'пользователей')}`;
 
   const metricParts = (u: User) => {
-    // Лимит устройств — только AmneziaWG (Xray вне лимита, общая подписка).
-    const awg = countActiveDevices(u.id, devices, 'amneziawg');
+    // Лимит устройств общий (1.7.17): приложения по подписке + AmneziaWG.
+    const used = u.devicesUsed ?? countActiveDevices(u.id, devices, 'amneziawg');
     return {
-      dev: `${awg}/${u.deviceLimit ?? '∞'}`,
+      dev: `${used}/${u.deviceLimit ?? '∞'}`,
       traf: `${gb(u.trafficUsedGb)} / ${gb(u.trafficLimitGb)}`,
       exp: u.expiresAt ? dateShort(u.expiresAt) : 'бессрочно',
     };

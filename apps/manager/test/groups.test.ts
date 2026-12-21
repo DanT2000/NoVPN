@@ -124,6 +124,37 @@ test('«Применить ко всем»: предпросмотр честн�
   assert.equal(again.body.changed, 0);
 });
 
+test('«Применить только изменённое»: остальные правила группы у людей не трогаются', async () => {
+  const g = 'Только-изм';
+  const a = mkUser('Ольга', g, { deviceLimit: 7, priorityAccess: false });
+  repo.saveGroupRules(g, { deviceLimit: 3, priorityAccess: false });
+  // В форме поменяли приоритетный доступ, лимит устройств (3) — старое правило группы.
+  const rules = { deviceLimit: 3, priorityAccess: true };
+  const pv = await api('POST', `/api/admin/groups/${encodeURIComponent(g)}/preview`, { rules, only: ['priorityAccess'] });
+  assert.deepEqual(pv.body.people.find((p: any) => p.userId === a.id).changes, ['приоритетный доступ: вкл']);
+  const ap = await api('POST', `/api/admin/groups/${encodeURIComponent(g)}/apply`, { rules, only: ['priorityAccess', 'неизвестное'] });
+  assert.equal(ap.status, 200);
+  assert.equal(ap.body.changed, 1);
+  const u = repo.getUser(a.id)!;
+  assert.equal(u.priorityAccess, true);
+  assert.equal(u.deviceLimit, 7, 'личный лимит устройств не перезаписан');
+  assert.deepEqual(repo.getGroup(g)!.rules, rules, 'правила группы сохранены целиком');
+  // Пустой выбор — ошибка, а не «применить всё».
+  const none = await api('POST', `/api/admin/groups/${encodeURIComponent(g)}/apply`, { only: [] });
+  assert.equal(none.status, 400);
+  // Без only — как раньше, все правила.
+  const all = await api('POST', `/api/admin/groups/${encodeURIComponent(g)}/apply`, {});
+  assert.equal(all.body.changed, 1);
+  assert.equal(repo.getUser(a.id)!.deviceLimit, 3);
+});
+
+test('changedGroupRuleKeys: изменённое и новое, порядок серверов не важен', async () => {
+  const { changedGroupRuleKeys, pickGroupRules } = await import('@novpn/shared');
+  assert.deepEqual(changedGroupRuleKeys({ allowedServers: ['a', 'b'], deviceLimit: 3 }, { allowedServers: ['b', 'a'], deviceLimit: 5, appOnly: true }), ['appOnly', 'deviceLimit']);
+  assert.deepEqual(changedGroupRuleKeys({ deviceLimit: 3 }, {}), [], 'снятое правило ничего не применяет');
+  assert.deepEqual(pickGroupRules({ deviceLimit: null, trafficLimitGb: 5 }, ['deviceLimit']), { deviceLimit: null });
+});
+
 test('переименование группы переносит людей; удалить группу с людьми нельзя', async () => {
   mkUser('Р1', 'Старое');
   repo.saveGroupRules('Старое', { priorityAccess: true });

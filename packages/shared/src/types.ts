@@ -229,6 +229,8 @@ export interface User {
   retiredTrafficGb?: number;
   /** Расход за последние 30 дней по почасовому учёту (появляется по мере накопления). */
   traffic30Gb?: number;
+  /** Занято мест в лимите устройств: устройства с приложениями (за 30 дней) + AmneziaWG. */
+  devicesUsed?: number;
   resetPolicy: ResetPolicy;
   allowedServers: string[];
   allowedProtocols: UserProtocol[];
@@ -324,6 +326,33 @@ export interface SubClient {
   firstSeen: string;
   lastSeen: string;
   hits: number;
+}
+
+/** Устройство человека для общего лимита: одно физическое устройство может быть видно
+ *  несколькими приложениями (Happ и NoVPN на одном телефоне). */
+export interface UserDevice {
+  /** Чем называть устройство в запросах «отключить/включить/убрать». */
+  key: string;
+  /** Модель («iPhone 15 Pro», «Xiaomi 23124RA7EO») или приложение, если модели нет. */
+  title: string;
+  /** Приложения на нём, без версий. */
+  apps: string[];
+  firstSeen: string;
+  lastSeen: string;
+  /** ok — работает; off — отключено; over — не пустили сверх лимита. */
+  state: 'ok' | 'off' | 'over';
+  /** Занимает ли место в лимите (работает и выходило на связь за 30 дней). */
+  counted: boolean;
+}
+
+/** Сводка по устройствам человека: приложения + конфиги AmneziaWG против лимита. */
+export interface UserDevicesSummary {
+  devices: UserDevice[];
+  /** Активные конфиги AmneziaWG (тоже устройства). */
+  awg: number;
+  /** Занято мест: устройства с приложениями + AmneziaWG. */
+  used: number;
+  limit: number | null;
 }
 
 /** Назначение резервной подписки. */

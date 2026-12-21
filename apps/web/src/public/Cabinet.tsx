@@ -4,6 +4,7 @@ import { useApp } from '../store/AppStore';
 import { api } from '../api';
 import { Dot } from '../components/ui';
 import { Qr } from '../components/Qr';
+import { AppDevicesList } from '../components/AppDevices';
 import { dateShort, daysLeft, gb, plural } from '../lib/format';
 import { statusOf } from '../lib/status';
 import { copyText, openUrl } from '../lib/clipboard';
@@ -41,8 +42,9 @@ export function Cabinet() {
   if (!user || !data) return null;
 
   const devices = data.devices.filter((d) => d.userId === user.id);
-  // Лимит устройств — только AmneziaWG. Xray = одна общая подписка, в лимит не входит.
-  const awgActive = devices.filter((d) => d.isActive && d.protocol === 'amneziawg').length;
+  // Лимит устройств общий (1.7.17): приложения по подписке + AmneziaWG. Старая панель
+  // devicesUsed не шлёт — тогда по-старому, только AmneziaWG.
+  const usedDevices = user.devicesUsed ?? devices.filter((d) => d.isActive && d.protocol === 'amneziawg').length;
   // Подписку Xray показываем, только когда в ней реально есть конфиги: иначе новый
   // пользователь добавил бы пустую ссылку и получил бы «нет серверов».
   const hasActiveXray = devices.some((d) => d.isActive && d.protocol === 'xray');
@@ -145,14 +147,14 @@ export function Cabinet() {
           </div>
           <div className="small muted">{user.expiresAt ? `до ${dateShort(user.expiresAt)}` : 'без даты окончания'}</div>
         </Row>
-        <Row label="Устройства AmneziaWG">
-          <div style={{ fontWeight: 700 }}>{user.deviceLimit == null ? awgActive : `${awgActive} из ${user.deviceLimit}`}</div>
+        <Row label="Устройства">
+          <div style={{ fontWeight: 700 }}>{user.deviceLimit == null ? usedDevices : `${usedDevices} из ${user.deviceLimit}`}</div>
           <div className="small muted">
             {user.deviceLimit == null
               ? 'без ограничений'
-              : user.deviceLimit - awgActive > 0
-                ? `можно ещё ${user.deviceLimit - awgActive}`
-                : 'лимит достигнут'}
+              : user.deviceLimit - usedDevices > 0
+                ? `можно ещё ${user.deviceLimit - usedDevices}`
+                : 'лимит достигнут — отключите ненужное ниже'}
           </div>
         </Row>
         <Row label="Трафик">
@@ -325,6 +327,17 @@ export function Cabinet() {
       </div>
 
       <Tile title="Приложения и инструкции" sub="Android · iOS · Windows · macOS · Linux" onClick={() => goPublic('apps')} chevron />
+
+      {/* Где подключена подписка: человек сам отключает лишнее и освобождает место (1.7.17). */}
+      <div className="card stack" style={{ gap: 10 }}>
+        <div className="eyebrow">Где подключена подписка</div>
+        <AppDevicesList
+          load={() => api.getMyAppDevices()}
+          setState={(key, state) => api.setMyAppDeviceState(key, state)}
+          showToast={showToast}
+          audience="self"
+        />
+      </div>
 
       {/* Поделился подпиской — и передумал: отзыв всего, что могло уйти на сторону. */}
       <div className="card stack" style={{ gap: 10 }}>

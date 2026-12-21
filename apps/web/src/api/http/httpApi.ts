@@ -5,6 +5,7 @@ import type {
   AppClient,
   AppSettings,
   SubClient,
+  UserDevicesSummary,
   Announcement,
   AnnouncementInput,
   BootstrapData,
@@ -26,6 +27,7 @@ import type {
   User,
   ServerSelfTest,
   GroupRules,
+  GroupRuleKey,
   UserGroup,
   GroupApplyPreview,
 } from '@novpn/shared';
@@ -141,6 +143,13 @@ export const httpApi: ApiClient = {
   deleteUser: (id) => req<Ok>('DELETE', `/api/admin/users/${id}`),
   getUserDiag: (id) => req<{ entries: Array<{ at: string; kind: string; text: string; receivedAt: string }> }>('GET', `/api/admin/users/${id}/diag`),
   getUserClients: (id) => req<{ clients: SubClient[] }>('GET', `/api/admin/users/${id}/clients`),
+  getUserAppDevices: (id) => req<UserDevicesSummary>('GET', `/api/admin/users/${id}/app-devices`),
+  setUserAppDeviceState: (id, key, state) =>
+    req<{ ok: true; summary: UserDevicesSummary }>('POST', `/api/admin/users/${id}/app-devices/state`, { key, state }),
+  forgetUserAppDevice: (id, key) =>
+    req<{ ok: true; summary: UserDevicesSummary }>('DELETE', `/api/admin/users/${id}/app-devices?key=${encodeURIComponent(key)}`),
+  getMyAppDevices: () => req<UserDevicesSummary>('GET', '/api/public/app-devices'),
+  setMyAppDeviceState: (key, state) => req<{ ok: true; summary: UserDevicesSummary }>('POST', '/api/public/app-devices/state', { key, state }),
   listAnnouncements: () => req<{ announcements: Announcement[] }>('GET', '/api/admin/announcements'),
   createAnnouncement: (input: AnnouncementInput) => req<Announcement>('POST', '/api/admin/announcements', input),
   deleteAnnouncement: (id) => req<{ ok: boolean }>('DELETE', `/api/admin/announcements/${id}`),
@@ -148,9 +157,9 @@ export const httpApi: ApiClient = {
   createGroup: (name: string, rules?: GroupRules) => req<UserGroup>('POST', '/api/admin/groups', { name, rules }),
   saveGroup: (name: string, patch: { rules?: GroupRules; newName?: string }) => req<UserGroup>('PUT', `/api/admin/groups/${encodeURIComponent(name)}`, patch),
   deleteGroup: (name: string) => req<{ ok: boolean }>('DELETE', `/api/admin/groups/${encodeURIComponent(name)}`),
-  previewGroup: (name: string, rules?: GroupRules) => req<GroupApplyPreview>('POST', `/api/admin/groups/${encodeURIComponent(name)}/preview`, { rules }),
-  applyGroup: (name: string, rules?: GroupRules) =>
-    req<{ ok: boolean; changed: number; revoked: number; failed: string[]; group: UserGroup }>('POST', `/api/admin/groups/${encodeURIComponent(name)}/apply`, { rules }),
+  previewGroup: (name: string, rules?: GroupRules, only?: GroupRuleKey[]) => req<GroupApplyPreview>('POST', `/api/admin/groups/${encodeURIComponent(name)}/preview`, { rules, only }),
+  applyGroup: (name: string, rules?: GroupRules, only?: GroupRuleKey[]) =>
+    req<{ ok: boolean; changed: number; revoked: number; failed: string[]; group: UserGroup }>('POST', `/api/admin/groups/${encodeURIComponent(name)}/apply`, { rules, only }),
 
   testServerConnection: (input: AddServerInput) =>
     req<TestServerConnectionResult>('POST', '/api/admin/servers/test-ssh', input),

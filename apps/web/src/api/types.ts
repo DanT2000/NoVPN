@@ -5,6 +5,7 @@ import type {
   AppClient,
   AppSettings,
   SubClient,
+  UserDevicesSummary,
   Announcement,
   AnnouncementInput,
   BackupServer,
@@ -37,6 +38,7 @@ import type {
   User,
   ServerSelfTest,
   GroupRules,
+  GroupRuleKey,
   UserGroup,
   GroupApplyPreview,
 } from '@novpn/shared';
@@ -278,6 +280,15 @@ export interface ApiClient {
   getUserDiag(id: string): Promise<{ entries: Array<{ at: string; kind: string; text: string; receivedAt: string }> }>;
   /** Какие приложения забирают подписку человека (HWID / User-Agent), свежие первыми. */
   getUserClients(id: string): Promise<{ clients: SubClient[] }>;
+  /** Устройства человека для общего лимита (приложения по подписке + AmneziaWG). */
+  getUserAppDevices(userId: string): Promise<UserDevicesSummary>;
+  /** Отключить ('off') / включить ('ok') устройство человека (админ). */
+  setUserAppDeviceState(userId: string, key: string, state: 'ok' | 'off'): Promise<{ ok: true; summary: UserDevicesSummary }>;
+  /** Убрать устройство из списка (освобождает место). */
+  forgetUserAppDevice(userId: string, key: string): Promise<{ ok: true; summary: UserDevicesSummary }>;
+  /** Личный кабинет: свои устройства и их отключение. */
+  getMyAppDevices(): Promise<UserDevicesSummary>;
+  setMyAppDeviceState(key: string, state: 'ok' | 'off'): Promise<{ ok: true; summary: UserDevicesSummary }>;
   /** Объявления в приложениях. */
   listAnnouncements(): Promise<{ announcements: Announcement[] }>;
   createAnnouncement(input: AnnouncementInput): Promise<Announcement>;
@@ -287,8 +298,8 @@ export interface ApiClient {
   createGroup(name: string, rules?: GroupRules): Promise<UserGroup>;
   saveGroup(name: string, patch: { rules?: GroupRules; newName?: string }): Promise<UserGroup>;
   deleteGroup(name: string): Promise<{ ok: boolean }>;
-  previewGroup(name: string, rules?: GroupRules): Promise<GroupApplyPreview>;
-  applyGroup(name: string, rules?: GroupRules): Promise<{ ok: boolean; changed: number; revoked: number; failed: string[]; group: UserGroup }>;
+  previewGroup(name: string, rules?: GroupRules, only?: GroupRuleKey[]): Promise<GroupApplyPreview>;
+  applyGroup(name: string, rules?: GroupRules, only?: GroupRuleKey[]): Promise<{ ok: boolean; changed: number; revoked: number; failed: string[]; group: UserGroup }>;
 
   // ── admin: servers ──
   testServerConnection(input: AddServerInput): Promise<TestServerConnectionResult>;

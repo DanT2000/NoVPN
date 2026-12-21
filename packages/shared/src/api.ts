@@ -42,6 +42,8 @@ export interface PublicUserView {
   codeLoginUntil: string | null;
   /** «Только приложение NoVPN»: кабинет не показывает ссылки для других приложений. */
   appOnly?: boolean;
+  /** Занято мест в лимите устройств (приложения по подписке + AmneziaWG). */
+  devicesUsed?: number;
 }
 
 /** Ответ GET /api/public/bootstrap — данные публичной части сайта.

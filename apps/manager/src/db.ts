@@ -582,6 +582,9 @@ for (const stmt of [
   // Группы людей (бывшие «категории», users.category) с правилами (1.7.0). Категория без
   // строки здесь — группа без правил.
   "CREATE TABLE IF NOT EXISTS user_groups (name TEXT PRIMARY KEY, rules TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+  // Общий лимит устройств (1.7.17): ok — работает, off — отключено человеком/админом,
+  // over — новое устройство сверх лимита (не пустили; в лимите не считается).
+  "ALTER TABLE sub_clients ADD COLUMN state TEXT NOT NULL DEFAULT 'ok'",
 ]) {
   try {
     db.exec(stmt);

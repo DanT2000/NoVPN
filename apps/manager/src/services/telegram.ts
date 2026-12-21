@@ -555,14 +555,13 @@ function findUser(chatId: number, handle: string) {
 }
 
 function mainMenu(user: { name: string; deviceLimit: number | null; id: string }): { text: string; kb: Kb } {
-  // Лимит устройств относится к AmneziaWG (у каждого свои ключи). Xray — одна общая
-  // подписка на любое число устройств, лимитом устройств не считается.
-  const awg = repo.countActiveDevices(user.id, 'amneziawg');
+  // Лимит устройств общий (1.7.17): приложения по подписке + конфиги AmneziaWG.
+  const used = repo.countUserDevices(user.id);
   const hasXray = repo.countActiveDevices(user.id, 'xray') > 0;
   const text =
     `Меню — ${user.name}\n` +
-    (hasXray ? 'Xray-подписка: активна (на все устройства)\n' : '') +
-    `Устройств AmneziaWG: ${awg}${user.deviceLimit != null ? ` из ${user.deviceLimit}` : ' (без лимита)'}\n\n` +
+    (hasXray ? 'Xray-подписка: активна\n' : '') +
+    `Устройств: ${used}${user.deviceLimit != null ? ` из ${user.deviceLimit}` : ' (без лимита)'}\n\n` +
     `Выберите действие:`;
   const kb: Kb = [
     [{ text: '➕ Получить конфиг', callback_data: 'getcfg' }],

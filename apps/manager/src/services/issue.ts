@@ -120,11 +120,11 @@ async function issueForUserInner(
   if (!server.autoIssue && !opts.byAdmin)
     throw new Error('Самостоятельная выдача конфигов на этом сервере временно отключена. Обратитесь к администратору.');
 
-  // Лимит устройств — это лимит AmneziaWG-устройств (у каждого свои ключи = отдельное
-  // устройство). Xray — ОДНА общая подписка на любое число устройств, лимитом устройств
-  // не ограничивается вовсе (контроль только по трафику). Считаем только активные AWG.
+  // Лимит устройств — общий (1.7.17): конфиги AmneziaWG + устройства, забирающие подписку
+  // (Happ, NoVPN…). Сам Xray-конфиг один на подписку — его выпуск лимитом не режем: новое
+  // устройство не пустит уже сама подписка.
   const atAwgDeviceLimit = (): boolean =>
-    !opts.byAdmin && user.deviceLimit != null && repo.countActiveDevices(user.id, 'amneziawg') >= user.deviceLimit;
+    !opts.byAdmin && user.deviceLimit != null && repo.countUserDevices(user.id) >= user.deviceLimit;
 
   if (protocol === 'xray') {
     // Одна Xray-конфигурация работает на любом числе устройств. Если у
@@ -152,7 +152,7 @@ async function issueForUserInner(
     return { device, link: r.link, subscriptionUrl: repo.subscriptionUrl(user.id) ?? undefined };
   }
   if (atAwgDeviceLimit())
-    throw new Error(`Достигнут лимит устройств AmneziaWG (${user.deviceLimit}). Отключите старое устройство или обратитесь к администратору.`);
+    throw new Error(`Достигнут лимит устройств (${user.deviceLimit}). Отключите ненужное устройство в личном кабинете или обратитесь к администратору.`);
   const r = await createAwgCfg(server, name);
   const device = repo.insertDevice({
     userId: user.id, name, serverId, protocol, publicKey: r.publicKey,
