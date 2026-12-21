@@ -474,6 +474,29 @@ export async function syncAllServers(): Promise<void> {
       repo.addJobError('панель', `Enforcement прокси по квоте: ${e instanceof Error ? e.message : 'ошибка'}`);
     }
 
+    // Прокси-логины на серверах вне разрешённого человеку (сервер убран из его списка
+    // или удалён) — снимаем с сервера и гасим. Отметку в базе ставим
+    // только после подтверждённого снятия: недоступный сервер — повторим в следующем цикле.
+    try {
+      for (const acc of repo.listProxyAccountsOutOfScope()) {
+        const server = repo.getServer(acc.serverId);
+        if (!server) {
+          repo.deactivateProxyAccount(acc.id); // сервера нет — гасить негде
+          continue;
+        }
+        if (!(await sshHasSshAccess(server.id))) continue;
+        try {
+          await sshRevokeProxyUser(server, acc.login);
+          repo.deactivateProxyAccount(acc.id);
+          repo.addHistory(acc.userId, `Прокси-доступ на «${server.name}» снят: сервер больше не разрешён`);
+        } catch {
+          /* сервер недоступен — повторим в следующем цикле */
+        }
+      }
+    } catch (e) {
+      repo.addJobError('панель', `Снятие лишних прокси-логинов: ${e instanceof Error ? e.message : 'ошибка'}`);
+    }
+
     // Квота по AmneziaWG/Xray: снимаем пир/uuid С СЕРВЕРА при исчерпании лимита (иначе
     // уже импортированный конфиг тоннелит сверх квоты — у WireGuard нет авто-отключения).
     // Запись и ключи храним (quota_blocked=1); при восстановлении лимита пир возвращаем

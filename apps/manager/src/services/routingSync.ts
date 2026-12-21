@@ -12,6 +12,7 @@ import type { RoutingCheckResult, RoutingFileName, RoutingSourceStats } from '@n
 import { analyzeShape, diffCounts, normalizeJson } from '../lib/routingJson.js';
 import { convertList, detectSourceFormat } from '../lib/routingConvert.js';
 import { decompileSrs, SingboxUnavailableError } from './singbox.js';
+import { fetchErrorText, githubMirrors, hostOf } from '../lib/githubMirror.js';
 
 // Отклоняем автообновление, если число элементов упало ниже этой доли прежнего
 // (защита от обрезанного/битого источника: 12483 → 317). Работает только когда
@@ -44,7 +45,29 @@ export interface Fetched {
 
 export const ROUTING_MAX_BYTES = MAX_BYTES;
 
+/** Скачать источник. Файл с GitHub пробуем по нескольким адресам (сам GitHub, затем
+ *  зеркала — см. githubMirror.ts): следующий берём, если адрес не открылся или ответил
+ *  ошибкой сервера / отказом (403, 429, 5xx). 404 и прочее — честный ответ, отдаём его. */
 export async function fetchSource(url: string, etag: string | null, lastModified: string | null): Promise<Fetched> {
+  const tries = githubMirrors(url);
+  const problems: string[] = [];
+  for (let i = 0; i < tries.length; i++) {
+    const last = i === tries.length - 1;
+    try {
+      const r = await fetchOnce(tries[i]!, etag, lastModified);
+      if (!last && (r.status === 403 || r.status === 429 || r.status >= 500)) {
+        problems.push(`${hostOf(tries[i]!)} — HTTP ${r.status}`);
+        continue;
+      }
+      return r;
+    } catch (e) {
+      problems.push(`${hostOf(tries[i]!)} — ${fetchErrorText(e)}`);
+    }
+  }
+  throw new Error(problems.join('; '));
+}
+
+async function fetchOnce(url: string, etag: string | null, lastModified: string | null): Promise<Fetched> {
   const headers: Record<string, string> = { Accept: 'application/json, text/plain, application/octet-stream, */*' };
   if (etag) headers['If-None-Match'] = etag;
   if (lastModified) headers['If-Modified-Since'] = lastModified;

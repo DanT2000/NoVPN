@@ -15,12 +15,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as repo from '../repo.js';
 import { verCmp } from './desktopChannel.js';
+import { githubMirrors } from '../lib/githubMirror.js';
 
-// Зеркало первым: с прод-хоста прямой github/raw перехватывается (см. desktopChannel).
-const VERSION_SOURCES = [
-  'https://ghfast.top/https://raw.githubusercontent.com/DanT2000/NoVPN/main/apps/manager/package.json',
-  'https://raw.githubusercontent.com/DanT2000/NoVPN/main/apps/manager/package.json',
-];
+// Сам GitHub и запасные пути к нему (см. lib/githubMirror.ts: зеркало ghfast.top, стоявшее
+// тут первым, 21.12.2026 исчезло).
+const VERSION_SOURCES = githubMirrors('https://raw.githubusercontent.com/DanT2000/NoVPN/main/apps/manager/package.json');
 
 /** Версия работающей панели: package.json лежит в образе рядом с dist. */
 export function currentVersion(): string {

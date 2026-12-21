@@ -544,11 +544,46 @@ export function buildProxyAccountView(row: ProxyRow): ProxyAccount | null {
   };
 }
 
-/** Прокси-аккаунты пользователя как готовые view (для кабинета). */
+/** Прокси-аккаунты пользователя как готовые view (для кабинета). Логины вне
+ *  разрешённого (см. proxyInScope) не показываем сразу — на сервере их снимет sync. */
 export function listProxyAccountsOfUser(userId: string): ProxyAccount[] {
+  const user = getUser(userId);
   return listProxyAccountRowsOfUser(userId)
+    .filter((r) => !user || proxyInScope(r.server_id, user.allowedServers))
     .map((r) => buildProxyAccountView(r))
     .filter((x): x is ProxyAccount => x !== null);
+}
+
+/** Прокси-логин человеку положен, пока его сервер в списке разрешённых. Раньше сужение
+ *  доступа снимало только VPN-конфиги (outOfScopeDevices в routes.ts), а прокси-логины
+ *  жили дальше — на сервере и в кабинете: 21.12.2026 у владельца висели «Франция 1» и
+ *  прокси удалённого сервера при одной разрешённой «Франции-Claude».
+ *  Пустой список ТИПОВ прокси логин сознательно не снимает: на 21.12 так жил рабочий
+ *  прокси с живым трафиком, и молча рвать его из-за галочки было бы сюрпризом. */
+export function proxyInScope(serverId: string, allowedServers: readonly string[]): boolean {
+  return allowedServers.includes(serverId);
+}
+
+/** Активные прокси-логины вне разрешённого человеку — sync снимает их с сервера. */
+export function listProxyAccountsOutOfScope(): Array<{ id: string; login: string; serverId: string; userId: string }> {
+  const rows = db
+    .prepare(
+      `SELECT p.id AS id, p.login AS login, p.server_id AS serverId, p.user_id AS userId, u.allowed_servers AS allowedServers
+         FROM proxy_accounts p JOIN users u ON u.id = p.user_id
+        WHERE p.is_active = 1`,
+    )
+    .all() as Array<{ id: string; login: string; serverId: string; userId: string; allowedServers: string | null }>;
+  const list = (s: string | null): string[] => {
+    try {
+      const v = JSON.parse(s || '[]');
+      return Array.isArray(v) ? v.map(String) : [];
+    } catch {
+      return [];
+    }
+  };
+  return rows
+    .filter((r) => !proxyInScope(r.serverId, list(r.allowedServers)))
+    .map(({ id, login, serverId, userId }) => ({ id, login, serverId, userId }));
 }
 // Устройства сервера с ключами — для синхронизации трафика. Берём ВСЕ (в т.ч.
 // отозванные, но не удалённые): пользователь мог перевыпустить конфиг, а телефон

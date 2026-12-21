@@ -18,14 +18,15 @@ import * as repo from '../repo.js';
 
 const PUBKEY_B64 = 'mAKrDKVxw35ZXElNCksRYgzEmzESGvfXMx5Zbc2oCUw=';
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex'); // DER-префикс SPKI ed25519
-// Порядок важен. С прод-хоста панели GitHub напрямую НЕДОСТУПЕН (та же причина, по
-// которой источники AutoRoute ходят через ghfast.top), поэтому зеркало GitHub стоит
-// первым — иначе выборка падала на второй источник, а это САМА панель: она читала
-// собственную старую версию и «обновление» никогда не приезжало (0.2.6 висела в
-// репозитории, а панель отдавала 0.2.5).
+// Порядок важен: собственная панель — ТОЛЬКО последней. Если GitHub не открылся и
+// выборка сразу падала на панель, она читала собственную старую версию, и «обновление»
+// никогда не приезжало (0.2.6 висела в репозитории, а панель отдавала 0.2.5). Доступ к
+// GitHub с прод-хоста менялся: в августе прямой адрес не открывался и спасало зеркало
+// ghfast.top, а 21.12.2026 исчезло само зеркало. Поэтому два независимых пути к GitHub.
+// jsDelivr здесь не годится: отдаёт ветку с задержкой до 12 ч и не берёт файлы > 20 МБ.
 export const CENTRAL_SOURCES = [
-  'https://ghfast.top/https://raw.githubusercontent.com/DanT2000/NoVPN/main/desktop',
   'https://raw.githubusercontent.com/DanT2000/NoVPN/main/desktop',
+  'https://ghproxy.net/https://raw.githubusercontent.com/DanT2000/NoVPN/main/desktop',
   'https://vpn.appswire.ru/desktop',
 ];
 const MAX_EXE = 200 * 1024 * 1024;

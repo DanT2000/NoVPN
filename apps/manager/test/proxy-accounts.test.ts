@@ -79,3 +79,36 @@ test('buildProxyAccountView: пароль расшифрован, эндпоин
   const http = view.endpoints.find((e) => e.type === 'http')!;
   assert.equal(http.port, 8080);
 });
+
+// 21.12.2026: владелец оставил себе одну «Францию-Claude», а в кабинете висели прокси
+// «Франции 1» и удалённого сервера — сужение доступа снимало только VPN-конфиги.
+test('прокси вне разрешённого: скрыт в кабинете и попадает в очередь на снятие', () => {
+  const { server: a, user } = seed(['http']);
+  const { server: b } = seed(['http']);
+  const inA = repo.insertProxyAccountRow({ userId: user.id, serverId: a.id, login: 'u-in', passEnc: encryptSecret('p') });
+  const inB = repo.insertProxyAccountRow({ userId: user.id, serverId: b.id, login: 'u-out', passEnc: encryptSecret('p') });
+
+  const shown = repo.listProxyAccountsOfUser(user.id).map((x) => x.id);
+  assert.deepEqual(shown, [inA.id], 'в кабинете — только прокси разрешённого сервера');
+  const queue = repo.listProxyAccountsOutOfScope().filter((x) => x.userId === user.id).map((x) => x.id);
+  assert.deepEqual(queue, [inB.id], 'на снятие — прокси сервера вне списка');
+
+  // Снятые галочки типов прокси логин разрешённого сервера НЕ снимают (живой трафик).
+  repo.updateUserFields(user.id, { allowed_proxies: '[]' });
+  assert.ok(!repo.listProxyAccountsOutOfScope().some((x) => x.id === inA.id));
+
+  // Сервер убрали из списка — логин уходит в очередь.
+  repo.updateUserFields(user.id, { allowed_servers: '[]' });
+  const all = repo.listProxyAccountsOutOfScope().filter((x) => x.userId === user.id).map((x) => x.id).sort();
+  assert.deepEqual(all, [inA.id, inB.id].sort());
+
+  // Снятый логин больше не в очереди.
+  repo.deactivateProxyAccount(inB.id);
+  assert.ok(!repo.listProxyAccountsOutOfScope().some((x) => x.id === inB.id));
+});
+
+test('proxyInScope: логин положен, пока сервер в списке разрешённых', () => {
+  assert.equal(repo.proxyInScope('s1', ['s1']), true);
+  assert.equal(repo.proxyInScope('s2', ['s1']), false);
+  assert.equal(repo.proxyInScope('s1', []), false);
+});

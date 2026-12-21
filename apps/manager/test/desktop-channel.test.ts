@@ -93,13 +93,14 @@ test('publish + listVersions + currentManifest', () => {
 });
 
 // Инцидент 28.08.2026: релиз 0.2.6 лежал в репозитории, а панель продолжала отдавать
-// 0.2.5. С прод-хоста GitHub недоступен напрямую (та же причина, по которой источники
-// AutoRoute ходят через ghfast.top), выборка падала на следующий источник — а это САМА
-// панель: она читала собственную старую версию и молча отвечала «изменений нет».
+// 0.2.5: GitHub не открылся, выборка упала на следующий источник — а это САМА панель:
+// она читала собственную старую версию и молча отвечала «изменений нет».
 test('источники зеркала: рабочее зеркало GitHub впереди, своя панель — последней', () => {
   const src = dc.CENTRAL_SOURCES;
   assert.ok(src.length >= 2);
-  assert.match(src[0]!, /ghfast\.top/, 'первым — зеркало, доступное с прод-хоста');
+  assert.match(src[0]!, /^https:\/\/raw\.githubusercontent\.com\//, 'первым — сам GitHub');
+  assert.ok(src.filter((s) => s.includes('raw.githubusercontent.com')).length >= 2, 'к GitHub — минимум два независимых пути');
+  assert.ok(!src.some((s) => s.includes('ghfast.top')), 'зеркало ghfast.top исчезло 21.12.2026');
   assert.ok(
     src.every((s) => s.endsWith('/desktop')),
     'каждый источник — база, к которой дописывается /latest.json и /novpn.exe',

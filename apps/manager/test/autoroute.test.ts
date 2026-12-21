@@ -390,3 +390,29 @@ test('встроенные правила Telegram: первые в сборке
   assert.ok(dat.geoip.length > 0 && dat.geosite.length > 0);
   repo.deleteAutoRouteSource(huge.id);
 });
+
+// 21.12.2026: зеркало ghfast.top исчезло (DNS), и источники с ним в адресе почти месяц
+// стояли на «fetch failed». Теперь GitHub-источник берётся с первого открывшегося пути.
+test('источник с GitHub: недоступный путь пропускаем, берём следующий', async () => {
+  const s = repo.addAutoRouteSource({ title: 'Через зеркала', url: 'https://ghfast.top/https://raw.githubusercontent.com/o/r/main/list.lst', action: 'vpn' });
+  const asked: string[] = [];
+  (globalThis as any).fetch = async (url: string) => {
+    asked.push(String(url));
+    if (String(url).startsWith('https://raw.githubusercontent.com/')) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+    return new Response('mirror-ok.example\n', { status: 200 });
+  };
+  const r = await autoroute.refreshSource(s.id);
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(asked[0], 'https://raw.githubusercontent.com/o/r/main/list.lst', 'первым — сам GitHub, а не мёртвое зеркало из адреса');
+  assert.match(asked[1]!, /jsdelivr\.net\/gh\/o\/r@main\/list\.lst$/);
+
+  // Не открылось ничего — в причине видно, какие пути и почему, а не общее «fetch failed».
+  (globalThis as any).fetch = async () => {
+    throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } });
+  };
+  const bad = await autoroute.refreshSource(s.id);
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /raw\.githubusercontent\.com — адрес не найден \(DNS\)/);
+  assert.match(bad.reason, /ghproxy\.net/);
+  repo.deleteAutoRouteSource(s.id);
+});

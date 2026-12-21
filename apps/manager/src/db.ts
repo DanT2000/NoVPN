@@ -633,18 +633,26 @@ try {
   /* таблицы ещё нет */
 }
 
-// AutoRoute: источники по умолчанию — «что не работает в России». GitHub-списки идут
-// через зеркало ghfast.top: с хоста панели (107_AppsServer) raw.githubusercontent.com,
-// jsdelivr, statically и gitmirror недоступны (проверено с самой панели), зеркало и
-// antifilter.download — доступны. Прямые github-URL у сидированных источников
-// переписываем на зеркало. Добавляются один
+// AutoRoute: источники по умолчанию — «что не работает в России». Добавляются один
 // раз, только если у датасета ещё нет ни одного источника с таким URL. Порядок =
-// приоритет: курируемый компактный список первым, объёмные — ниже.
+// приоритет: курируемый компактный список первым, объёмные — ниже. Адреса GitHub —
+// обычные: запасные пути (jsDelivr, ghproxy) подставляет fetchSource (lib/githubMirror.ts).
 try {
+  // С августа GitHub-источники хранились с префиксом зеркала ghfast.top; 21.12.2026 это
+  // зеркало исчезло (домен не резолвится), и списки перестали обновляться. Возвращаем
+  // обычный адрес — ДО сида, иначе сид не узнал бы свои источники и завёл бы дубли.
+  db.prepare(
+    "UPDATE routing_sources SET url = SUBSTR(url, LENGTH('https://ghfast.top/') + 1), etag = NULL, last_modified = NULL, status = 'idle', status_reason = '' WHERE url LIKE 'https://ghfast.top/https://%'",
+  ).run();
+  try {
+    db.prepare("UPDATE routing_files SET source_url = SUBSTR(source_url, LENGTH('https://ghfast.top/') + 1) WHERE source_url LIKE 'https://ghfast.top/https://%'").run();
+  } catch {
+    /* у старой базы нет столбца — нечего переписывать */
+  }
   const DEFAULT_SOURCES: Array<{ id: string; title: string; url: string }> = [
-    { id: 'rs_itdog_inside', title: 'itdoginfo · заблокировано в России', url: 'https://ghfast.top/https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Russia/inside-raw.lst' },
-    { id: 'rs_refilter_domains', title: 'Re:filter · домены', url: 'https://ghfast.top/https://raw.githubusercontent.com/1andrevich/Re-filter-lists/main/domains_all.lst' },
-    { id: 'rs_refilter_ips', title: 'Re:filter · IP-подсети', url: 'https://ghfast.top/https://raw.githubusercontent.com/1andrevich/Re-filter-lists/main/ipsum.lst' },
+    { id: 'rs_itdog_inside', title: 'itdoginfo · заблокировано в России', url: 'https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Russia/inside-raw.lst' },
+    { id: 'rs_refilter_domains', title: 'Re:filter · домены', url: 'https://raw.githubusercontent.com/1andrevich/Re-filter-lists/main/domains_all.lst' },
+    { id: 'rs_refilter_ips', title: 'Re:filter · IP-подсети', url: 'https://raw.githubusercontent.com/1andrevich/Re-filter-lists/main/ipsum.lst' },
     { id: 'rs_antifilter_community', title: 'Antifilter Community · домены', url: 'https://community.antifilter.download/list/domains.lst' },
   ];
   const have = new Set((db.prepare("SELECT url FROM routing_sources WHERE dataset = 'upstream'").all() as Array<{ url: string }>).map((r) => r.url));
@@ -663,8 +671,8 @@ try {
   // напрямую и упирался в блокировку. Встроенный список уже покрывает известное на
   // сегодня; эти источники приносят то, что появится ПОЗЖЕ, без правок кода.
   const TG_SOURCES: Array<{ id: string; title: string; url: string }> = [
-    { id: 'rs_tg_ipv4', title: 'Telegram · подсети IPv4', url: 'https://ghfast.top/https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Subnets/IPv4/telegram.lst' },
-    { id: 'rs_tg_ipv6', title: 'Telegram · подсети IPv6', url: 'https://ghfast.top/https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Subnets/IPv6/telegram.lst' },
+    { id: 'rs_tg_ipv4', title: 'Telegram · подсети IPv4', url: 'https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Subnets/IPv4/telegram.lst' },
+    { id: 'rs_tg_ipv6', title: 'Telegram · подсети IPv6', url: 'https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Subnets/IPv6/telegram.lst' },
   ];
   const tgMissing = TG_SOURCES.filter((s) => !have.has(s.url));
   if (tgMissing.length) {
@@ -674,13 +682,8 @@ try {
     for (const s of tgMissing) ins.run(s.id, s.title, s.url, tgPriority++, new Date().toISOString());
   }
 
-  // Сидированные источники, оставшиеся на прямом github, — на зеркало (только наши id:
-  // источники, добавленные администратором руками, не трогаем).
-  for (const id of ['rs_legacy_upstream', 'rs_itdog_inside', 'rs_refilter_domains', 'rs_refilter_ips']) {
-    db.prepare("UPDATE routing_sources SET url = REPLACE(url, 'https://raw.githubusercontent.com/', 'https://ghfast.top/https://raw.githubusercontent.com/'), etag = NULL, last_modified = NULL, status = 'idle', status_reason = '' WHERE id = ? AND url LIKE 'https://raw.githubusercontent.com/%'").run(id);
-  }
-  // После переписывания на зеркало унаследованный источник и сидированный itdoginfo
-  // стали одним и тем же URL — второй экземпляр убираем (кеш у обоих одинаковый).
+  // Унаследованный источник и сидированный itdoginfo — один и тот же URL: второй
+  // экземпляр убираем (кеш у обоих одинаковый).
   db.prepare(
     `DELETE FROM routing_sources WHERE id = 'rs_itdog_inside'
        AND EXISTS (SELECT 1 FROM routing_sources l WHERE l.id = 'rs_legacy_upstream' AND l.url = routing_sources.url)`,

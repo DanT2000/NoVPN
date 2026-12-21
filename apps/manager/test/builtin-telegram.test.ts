@@ -152,7 +152,7 @@ test('источники подсетей Telegram заведены и стоя�
   for (const s of tg) {
     assert.ok(s.enabled, 'источник включён');
     assert.equal(s.action, 'vpn');
-    assert.match(s.url, /ghfast\.top/, 'через зеркало — прямой github с прод-хоста недоступен');
+    assert.match(s.url, /^https:\/\/raw\.githubusercontent\.com\//, 'обычный адрес GitHub — зеркала подставляет fetchSource');
   }
   // Приоритет: телеграмовские первыми, иначе их подсети срежет потолок подписки.
   const worst = Math.max(...tg.map((s) => s.priority));
