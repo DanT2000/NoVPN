@@ -25,7 +25,10 @@ const sniReconciled = new Set<string>();
 // дедупим по СЕРВЕРУ (одна ошибка «сервер недоступен», а не 4 — по каждой операции).
 // Прикладную ошибку конкретной операции дедупим по (сервер+операция), как раньше.
 const lastSyncErrAt = new Map<string, number>();
-const UNREACHABLE_RE = /timed out|handshake|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|таймаут/i;
+// «Keepalive timeout» — ssh2 оборвал зависшее соединение (3 пропущенных пинга по 10 с): это
+// тоже связь, а не поломка операции. 20.12.2026 такой сбой по «Франции 1» ушёл в журнал как
+// ошибка синхронизации AWG — похоже на падение сервера, хотя он работал (следующий проход прошёл).
+export const UNREACHABLE_RE = /timed out|timeout|keepalive|handshake|not connected|no response|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|таймаут/i;
 function logSyncError(serverName: string, serverId: string, op: string, e: unknown): void {
   const msg = e instanceof Error ? e.message : 'сервер недоступен';
   // «Недоступен» — не сразу: решение в конце прохода (settleUnreachable).
@@ -45,6 +48,8 @@ function logSyncError(serverName: string, serverId: string, op: string, e: unkno
 export const UNREACHABLE_STREAK = 2;
 const cycleUnreachable = new Map<string, string>();
 const unreachableStreak = new Map<string, number>();
+/** Когда по серверу ушла тревога «недоступен» — чтобы сообщить, что он вернулся, и сколько его не было. */
+const downAlertAt = new Map<string, number>();
 export function noteUnreachable(serverId: string, msg: string): void {
   if (!cycleUnreachable.has(serverId)) cycleUnreachable.set(serverId, msg);
 }
@@ -77,6 +82,13 @@ export async function settleUnreachable(
     // повторялось бы каждый проход.
     unreachableStreak.delete(serverId);
     lastSyncErrAt.delete(key);
+    const since = downAlertAt.get(serverId);
+    if (since !== undefined) {
+      downAlertAt.delete(serverId);
+      const min = Math.max(1, Math.round((Date.now() - since) / 60000));
+      repo.addJobError(serverName, `Сервер снова на связи (после тревоги прошло ~${min} мин)`, 'info');
+      void notifyAdmin(`✅ ${repo.brandName()}: сервер «${serverName}» снова на связи — после тревоги прошло ~${min} мин.`, { key: `up:${serverId}`, minGapMs: 0 }).catch(() => {});
+    }
     return 0;
   }
   const n = (unreachableStreak.get(serverId) ?? 0) + 1;
@@ -96,6 +108,7 @@ export async function settleUnreachable(
     repo.addJobError(serverName, `Панель не может зайти на сервер по SSH (${msg}, ${n} ${passes(n)} подряд), но VPN на нём отвечает — людям это не мешает`, 'warn');
     return n;
   }
+  if (!downAlertAt.has(serverId)) downAlertAt.set(serverId, Date.now());
   repo.addJobError(
     serverName,
     `Сервер недоступен: ${msg} (нет связи ${n} ${passes(n)} подряд${opts.verify ? '; повторный вход и VPN-порт тоже не ответили' : ''})`,
@@ -152,6 +165,7 @@ function clearSyncErr(serverId: string, op: string): void {
 // Нагрузку снимаем раз в минуту: реже — и пики сетевой скорости (нужны, чтобы понять,
 // хватает ли канала) размажутся до неузнаваемости. Замер CPU держит SSH ~1 с на
 // сервер — при паре серверов это ничего. Точка в минуту = ~1.5 МБ в месяц на сервер.
+let lastAnomalyCheckAt = 0;
 const lastMetricsAt = new Map<string, number>();
 const METRICS_GAP_MS = 60 * 1000;
 
@@ -608,6 +622,12 @@ export async function syncAllServers(): Promise<void> {
       if (repo.getSettings().dailyDigest !== false) {
         const digest = repo.buildDailyDigestIfDue();
         if (digest) void notifyAdmin(digest, { key: 'daily-digest', minGapMs: 0 }).catch(() => {});
+      }
+      // Необычный расход (один съел больше, чем трое следующих вместе) — проверка раз в час.
+      if (repo.getSettings().notifyTrafficAnomaly !== false && Date.now() - lastAnomalyCheckAt > 3600_000) {
+        lastAnomalyCheckAt = Date.now();
+        const alert = repo.trafficAnomalyAlertIfDue();
+        if (alert) void notifyAdmin(alert, { key: 'traffic-anomaly', minGapMs: 0 }).catch(() => {});
       }
     } catch (e) {
       repo.addJobError('панель', `Мониторинг/сводка: ${e instanceof Error ? e.message : 'ошибка'}`, 'warn');

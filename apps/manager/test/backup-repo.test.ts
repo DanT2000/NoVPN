@@ -164,3 +164,33 @@ test('статистика провайдера из Subscription-Userinfo со�
   assert.equal(s.provider.expire, 1767225600);
   assert.equal(s.serverCount, 1);
 });
+
+// 21.12.2026: одна подписка — и для обхода белых списков, и аварийная (две галочки).
+test('подписка «на оба назначения»: в обеих корзинах, без повторов во всём пуле, расход — в названный лимит', () => {
+  const u = mkUser('Оба назначения');
+  const s = backup.insertBackupSubscription({ ownerUserId: null, title: 'Оба', url: 'https://prov.example/both', kind: 'both', availableFor: 'all' });
+  assert.equal(backup.getBackupSubscription(s.id)!.kind, 'both');
+  // Свои адреса: nodesOf() даёт те же host, что и подписки соседних тестов.
+  const own = [0, 1].map((i) => ({ name: `B${i}`, link: `vless://uuid@both${i}.example:443#B${i}`, host: `both${i}.example`, port: 443, protocol: 'vless' }));
+  backup.setBackupFetchResult(s.id, { format: 'plain', servers: own });
+
+  const mine = (xs: Array<{ subscriptionId: string }>) => xs.filter((l) => l.subscriptionId === s.id);
+  const wl = mine(backup.backupServerLinksForUser(u.id, 'whitelist')) as ReturnType<typeof backup.backupServerLinksForUser>;
+  const out = mine(backup.backupServerLinksForUser(u.id, 'outage')) as ReturnType<typeof backup.backupServerLinksForUser>;
+  assert.equal(wl.length, 2);
+  assert.equal(out.length, 2);
+  assert.ok(wl.every((l) => l.kind === 'whitelist'));
+  assert.ok(out.every((l) => l.kind === 'outage'));
+  // Весь пул (старые клиенты без ?kind): ссылки встречаются в обеих корзинах — выдача их схлопывает.
+  const all = mine(backup.reservePoolForUser(u.id).links) as ReturnType<typeof backup.backupServerLinksForUser>;
+  assert.equal(all.length, 4, 'в пуле дважды — по разу в каждой корзине');
+  assert.equal(new Set(all.map((l) => l.link)).size, 2);
+
+  // Новые приложения называют режим — расход ложится в его лимит; без режима — в обход.
+  assert.equal(backup.attributeBackupTraffic(u.id, 'both0.example', 3e9, 'outage'), true);
+  assert.equal(backup.monthlyUsageGb(u.id, 'outage'), 3);
+  assert.equal(backup.monthlyUsageGb(u.id, 'whitelist'), 0);
+  assert.equal(backup.attributeBackupTraffic(u.id, 'both1.example', 1e9), true);
+  assert.equal(backup.monthlyUsageGb(u.id, 'whitelist'), 1);
+  backup.deleteBackupSubscription(s.id);
+});

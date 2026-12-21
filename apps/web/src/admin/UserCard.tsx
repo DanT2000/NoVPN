@@ -475,21 +475,34 @@ function UserCardInner({ user }: { user: User }) {
         }
       />
 
-      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, 1fr)', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(5, 1fr)', gap: 12 }}>
         <StatCard label="Статус" value={statusOf(user).label} />
         <StatCard label="Устройства AWG" value={`${awgDevices}/${user.deviceLimit ?? '∞'}`} />
-        <StatCard label={user.resetPolicy === 'monthly' ? 'Трафик за месяц' : 'Трафик'} value={`${gb(user.trafficUsedGb)} / ${gb(user.trafficLimitGb)}`} />
+        {/* Квота (сбрасывается раз в месяц или копится) и реальный расход за 30 дней — разные
+            вещи; раньше обе цифры шли одной строкой мелким шрифтом и путались (21.12.2026). */}
+        <StatCard
+          label={user.resetPolicy === 'monthly' ? 'Квота за месяц' : 'Квота трафика'}
+          value={`${gb(user.trafficUsedGb)} / ${gb(user.trafficLimitGb)}`}
+        />
+        <StatCard label="Трафик за 30 дней" value={gb(user.traffic30Gb ?? 0)} />
         <StatCard label="Активность" value={rel(user.lastActivityAt)} />
       </div>
       {/* Откуда взялась цифра трафика: часть могла остаться от уже удалённых конфигов
           (она списана на человека, чтобы удаление конфига не возвращало квоту), плюс
           свежий расход за месяц из почасового учёта. */}
       {(() => {
+        // Календарные месяцы — с названием, чтобы не путать с «за 30 дней» (скользящее окно).
+        const monthName = (offset: number) => {
+          const d = new Date();
+          d.setUTCDate(1);
+          d.setUTCMonth(d.getUTCMonth() + offset);
+          const n = d.toLocaleString('ru-RU', { month: 'long', timeZone: 'UTC' });
+          return n.charAt(0).toUpperCase() + n.slice(1);
+        };
         const parts = [
-          (user.trafficMonthGb ?? 0) > 0 ? `в этом месяце: ${gb(user.trafficMonthGb ?? 0)}` : '',
-          (user.trafficPrevMonthGb ?? 0) > 0 ? `в прошлом: ${gb(user.trafficPrevMonthGb ?? 0)}` : '',
-          (user.traffic30Gb ?? 0) > 0 ? `за 30 дней: ${gb(user.traffic30Gb ?? 0)}` : '',
-          (user.retiredTrafficGb ?? 0) > 0.05 ? `из них удалённые конфиги: ${gb(user.retiredTrafficGb ?? 0)}` : '',
+          (user.trafficMonthGb ?? 0) > 0 ? `${monthName(0)} (с 1-го числа): ${gb(user.trafficMonthGb ?? 0)}` : '',
+          (user.trafficPrevMonthGb ?? 0) > 0 ? `${monthName(-1)}: ${gb(user.trafficPrevMonthGb ?? 0)}` : '',
+          (user.retiredTrafficGb ?? 0) > 0.05 ? `в квоте от удалённых конфигов: ${gb(user.retiredTrafficGb ?? 0)}` : '',
         ].filter(Boolean);
         return parts.length ? (
           <div className="small muted mono" style={{ marginTop: -4 }}>

@@ -248,7 +248,7 @@ function SubCard({
           <b style={{ fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.title}</b>
           <span className="small muted">{s.format ?? 'формат неизвестен'}</span>
           <span className="small muted">· серверов: {s.serverCount}</span>
-          <span className="small muted">· {s.kind === 'outage' ? 'аварийный' : 'обход'}</span>
+          <span className="small muted">· {s.kind === 'outage' ? 'аварийный' : s.kind === 'both' ? 'обход + аварийный' : 'обход'}</span>
           {s.availableFor === 'priority' ? <span className="small muted">· приоритетным</span> : null}
           {s.limitGb != null ? <span className="small muted">· {s.limitGb} ГБ/мес</span> : null}
         </div>
@@ -401,7 +401,12 @@ function SubForm({
   const [userAgent, setUserAgent] = useState(initial?.userAgent ?? '');
   const [hwid, setHwid] = useState(initial?.hwid ?? '');
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [kind, setKind] = useState<'whitelist' | 'outage'>(initial?.kind ?? 'whitelist');
+  // Назначения — две галочки: одна подписка может служить и обходу белых списков, и
+  // аварийным серверам (21.12.2026; раньше — выбор одной «корзины»).
+  const [forWhitelist, setForWhitelist] = useState(initial?.kind !== 'outage');
+  const [forOutage, setForOutage] = useState(initial?.kind === 'outage' || initial?.kind === 'both');
+  const kind: 'whitelist' | 'outage' | 'both' = forWhitelist && forOutage ? 'both' : forOutage ? 'outage' : 'whitelist';
+  const purposeOk = forWhitelist || forOutage;
   const [availableFor, setAvailableFor] = useState<'all' | 'priority'>(initial?.availableFor ?? 'all');
   const [sort, setSort] = useState(String(initial?.sort ?? 0));
   const [limitGb, setLimitGb] = useState(initial?.limitGb == null ? '' : String(initial.limitGb));
@@ -443,11 +448,18 @@ function SubForm({
           placeholder="необязательно"
         />
       </Field>
-      <Field label="Корзина" hint="whitelist — обход белых списков; outage — когда наш сервер лёг.">
-        <select className="select" value={kind} onChange={(e) => setKind(e.target.value === 'outage' ? 'outage' : 'whitelist')}>
-          <option value="whitelist">Обход белых списков</option>
-          <option value="outage">Аварийный (наш сервер лёг)</option>
-        </select>
+      <Field label="Для чего использовать" hint="Можно отметить оба: одна подписка — и для обхода белых списков, и как аварийная. Лимиты у назначений раздельные (Настройки → «Подписки и маршрутизация»).">
+        <div className="stack" style={{ gap: 8 }}>
+          <label className="row" style={{ gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+            <input type="checkbox" checked={forWhitelist} onChange={(e) => setForWhitelist(e.target.checked)} />
+            <span>Обход белых списков <span className="small muted">— когда мобильный интернет пускает только на «разрешённые» сайты</span></span>
+          </label>
+          <label className="row" style={{ gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+            <input type="checkbox" checked={forOutage} onChange={(e) => setForOutage(e.target.checked)} />
+            <span>Аварийный <span className="small muted">— когда наш сервер недоступен</span></span>
+          </label>
+          {!purposeOk ? <span className="small" style={{ color: 'var(--amber-fg)' }}>Отметьте хотя бы одно назначение.</span> : null}
+        </div>
       </Field>
       <Field label="Кому доступна" hint="Всем с доступом к резерву — или только «Приоритетным».">
         <select className="select" value={availableFor} onChange={(e) => setAvailableFor(e.target.value === 'priority' ? 'priority' : 'all')}>
@@ -458,7 +470,7 @@ function SubForm({
       <Field label="Порядок перебора" hint="Меньше — раньше. Безлимитные/дешёвые выше, лимитные — в конец.">
         <input className="input" inputMode="numeric" value={sort} onChange={(e) => setSort(e.target.value.replace(/[^0-9]/g, ''))} placeholder="0" />
       </Field>
-      <Field label="Лимит подписки, ГБ/мес (справочно)" hint="Лимит у внешнего провайдера — для справки и порядка перебора. Пользовательские лимиты (что реально ограничивает людей) задаются в Настройках → «Резервная маршрутизация — лимиты» по корзинам и уровням.">
+      <Field label="Лимит подписки, ГБ/мес (справочно)" hint="Лимит у внешнего провайдера — для справки и порядка перебора. Пользовательские лимиты (что реально ограничивает людей) задаются в «Настройки» → «Подписки и маршрутизация» → «Резервная маршрутизация — лимиты», отдельно по назначениям и уровням.">
         <input className="input" inputMode="numeric" value={limitGb} onChange={(e) => setLimitGb(e.target.value.replace(/[^0-9]/g, ''))} placeholder="без лимита" />
       </Field>
       <label className="row" style={{ gap: 10, alignItems: 'center', cursor: 'pointer', justifyContent: 'space-between' }}>
@@ -469,7 +481,7 @@ function SubForm({
         <button className="btn btn-outline btn-sm" onClick={onCancel}>Отмена</button>
         <button
           className="btn btn-primary btn-sm"
-          disabled={busy || !urlOk}
+          disabled={busy || !urlOk || !purposeOk}
           onClick={() =>
             onSubmit({
               title: title.trim(),

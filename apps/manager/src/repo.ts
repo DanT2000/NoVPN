@@ -1877,24 +1877,92 @@ export function buildDailyDigestIfDue(): string | null {
   if (lastDay === today) return null;
   setSetting('last_digest_day', today);
   if (!lastDay) return null; // первый запуск — не слать «пустую» сводку, просто отметить день
+  return buildDailyDigest();
+}
+
+const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(bytes >= 100e9 ? 0 : 1)} ГБ`;
+
+/** Текст сводки за прошедшие сутки (последние 24 часа почасового учёта). */
+export function buildDailyDigest(nowMs = Date.now()): string {
   const num = (sql: string, ...a: unknown[]) => (db.prepare(sql).get(...a) as { n: number }).n;
-  const now = nowIso();
-  const dayAgo = new Date(Date.now() - 86400000).toISOString();
-  const traffic = num('SELECT COALESCE(SUM(traffic_gb),0) AS n FROM servers');
+  const now = new Date(nowMs).toISOString();
+  const dayAgo = new Date(nowMs - 86400000).toISOString();
+  const fromH = hourKey(new Date(nowMs - 86400000));
+  const toH = hourKey(new Date(nowMs - 3600000)); // текущий (неполный) час не берём
+  const who = getTrafficWho(fromH, toH);
+  const dayBytes = who.reduce((a, w) => a + w.bytes, 0);
+  const prevWho = getTrafficWho(hourKey(new Date(nowMs - 2 * 86400000)), hourKey(new Date(nowMs - 86400000 - 3600000)));
+  const prevBytes = prevWho.reduce((a, w) => a + w.bytes, 0);
+  const total = num('SELECT COALESCE(SUM(traffic_gb),0) AS n FROM servers');
   const activeUsers = num("SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL AND is_active=1 AND (expires_at IS NULL OR expires_at > ?) AND (traffic_limit_gb IS NULL OR traffic_used_gb < traffic_limit_gb)", now);
   const activeDevices = num('SELECT COUNT(*) AS n FROM devices d JOIN users u ON u.id=d.user_id WHERE d.is_active=1 AND u.deleted_at IS NULL');
   const online = num("SELECT COUNT(*) AS n FROM servers WHERE agent='online'");
-  const total = num('SELECT COUNT(*) AS n FROM servers');
+  const servers = num('SELECT COUNT(*) AS n FROM servers');
   const errors = num('SELECT COUNT(*) AS n FROM job_errors WHERE at >= ? AND level = ?', dayAgo, 'error');
-  const brand = brandName();
+  const lines: string[] = [`📊 ${brandName()} — сводка за сутки`, ''];
+  lines.push(`Трафик за сутки: ${gb(dayBytes)}` + (prevBytes > 0 ? ` (днём раньше ${gb(prevBytes)})` : ''));
+  const top = who.filter((w) => w.bytes >= 1e7).slice(0, 3);
+  if (top.length) {
+    lines.push('Больше всех:');
+    top.forEach((w, i) => lines.push(`  ${i + 1}. ${w.userName} — ${gb(w.bytes)}`));
+  }
+  const an = trafficAnomaly(who);
+  if (an) lines.push(`⚠️ Необычно: ${an.name} — ${gb(an.bytes)}, больше, чем ${an.others} следующих вместе (${gb(an.restBytes)}).`);
+  lines.push('');
+  lines.push(`• Активные пользователи: ${activeUsers}`);
+  lines.push(`• Активные конфиги: ${activeDevices}`);
+  lines.push(`• Серверы онлайн: ${online} из ${servers}`);
+  lines.push(`• Ошибки за сутки: ${errors}${errors > 0 ? ' ⚠️' : ' ✅'}`);
+  lines.push(`• Всего с начала учёта: ${total.toFixed(0)} ГБ`);
+  return lines.join('\n');
+}
+
+/** Порог «необычного» расхода: меньше этого за сутки не тревожим, как бы ни было неравно. */
+export const ANOMALY_MIN_BYTES = 5e9;
+
+/**
+ * Необычный расход: лидер израсходовал больше, чем трое следующих вместе (и не меньше
+ * `ANOMALY_MIN_BYTES`). Признак «кто-то раздаёт доступ / качает» — просьба владельца
+ * от 21.12.2026. `who` — по убыванию расхода.
+ */
+export function trafficAnomaly(
+  who: ReadonlyArray<{ userId?: string | null; userName: string; bytes: number }>,
+  minBytes = ANOMALY_MIN_BYTES,
+): { userId: string | null; name: string; bytes: number; restBytes: number; others: number } | null {
+  const sorted = [...who].sort((a, b) => b.bytes - a.bytes);
+  const lead = sorted[0];
+  if (!lead || lead.bytes < minBytes) return null;
+  const rest = sorted.slice(1, 4);
+  const restBytes = rest.reduce((a, w) => a + w.bytes, 0);
+  if (lead.bytes <= restBytes) return null;
+  return { userId: lead.userId ?? null, name: lead.userName, bytes: lead.bytes, restBytes, others: rest.length };
+}
+
+/**
+ * Тревога о необычном расходе за последние сутки — не чаще раза в сутки на человека.
+ * Возвращает текст уведомления или null. Отметки — в БД, чтобы перезапуск не повторял.
+ */
+export function trafficAnomalyAlertIfDue(nowMs = Date.now()): string | null {
+  const who = getTrafficWho(hourKey(new Date(nowMs - 86400000)), hourKey(new Date(nowMs)));
+  const an = trafficAnomaly(who);
+  if (!an) return null;
+  const key = an.userId ?? an.name;
+  const sent = getSetting<Record<string, string>>('traffic_anomaly_alerts', {});
+  const last = sent[key];
+  if (last && nowMs - Date.parse(last) < 86400000) return null;
+  const fresh: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sent)) if (nowMs - Date.parse(v) < 7 * 86400000) fresh[k] = v;
+  fresh[key] = new Date(nowMs).toISOString();
+  setSetting('traffic_anomaly_alerts', fresh);
+  const lead = who.find((w) => (w.userId ?? w.userName) === key);
+  const dev = lead?.devices.slice(0, 2).map((d) => `${d.name || d.protocol} (${d.serverName}) — ${gb(d.bytes)}`).join('; ');
+  const rest = who.filter((w) => w !== lead).slice(0, 3).map((w) => `${w.userName} ${gb(w.bytes)}`).join(', ');
   return (
-    `📊 ${brand} — сводка за сутки\n\n` +
-    `• Трафик суммарно: ${traffic.toFixed(1)} ГБ\n` +
-    `• Активные пользователи: ${activeUsers}\n` +
-    `• Активные конфиги: ${activeDevices}\n` +
-    `• Серверы онлайн: ${online} из ${total}\n` +
-    `• Ошибки за сутки: ${errors}` +
-    (errors > 0 ? ' ⚠️' : ' ✅')
+    `📈 ${brandName()}: необычный расход трафика\n\n` +
+    `${an.name} — ${gb(an.bytes)} за последние сутки: больше, чем ${an.others} следующих вместе` +
+    (rest ? ` (${rest})` : '') + '.' +
+    (dev ? `\nБольше всего: ${dev}.` : '') +
+    `\n\nПодробно — в панели: «Обзор» → «История», выберите день на графике трафика.`
   );
 }
 // ── статистика/аптайм (для графиков истории и мониторинга здоровья) ──

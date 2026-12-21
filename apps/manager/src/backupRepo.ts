@@ -1,8 +1,8 @@
 // Хранилище резервной маршрутизации: внешние подписки, разобранные из них
 // серверы и наш внутренний учёт резервного расхода. Вынесено из repo.ts, чтобы
 // не раздувать его; опирается на общий db и хелперы newId/nowIso/getUser.
-import type { BackupServer, BackupSubscription, ReserveLimits } from '@novpn/shared';
-import { RESERVE_DEFAULTS } from '@novpn/shared';
+import type { BackupServer, BackupSubscription, ReserveKind, ReserveLimits } from '@novpn/shared';
+import { RESERVE_DEFAULTS, reserveKindOf } from '@novpn/shared';
 import { db } from './db.js';
 import { getSettings, getUser, newId, nowIso } from './repo.js';
 
@@ -21,7 +21,7 @@ function rowToBackupSub(r: any): BackupSubscription {
     userAgent: r.user_agent ?? null,
     hwid: r.hwid ?? null,
     enabled: !!r.enabled,
-    kind: r.kind === 'outage' ? 'outage' : 'whitelist',
+    kind: reserveKindOf(r.kind),
     sort: r.sort ?? 0,
     availableFor: r.available_for === 'priority' ? 'priority' : 'all',
     limitGb: r.limit_gb ?? null,
@@ -75,7 +75,7 @@ export function insertBackupSubscription(p: {
   userAgent?: string | null;
   hwid?: string | null;
   enabled?: boolean;
-  kind?: 'whitelist' | 'outage';
+  kind?: ReserveKind;
   sort?: number;
   availableFor?: 'all' | 'priority';
   limitGb?: number | null;
@@ -93,7 +93,7 @@ export function insertBackupSubscription(p: {
     ua: p.userAgent ?? null,
     hwid: p.hwid ?? null,
     enabled: p.enabled === false ? 0 : 1,
-    kind: p.kind === 'outage' ? 'outage' : 'whitelist',
+    kind: reserveKindOf(p.kind),
     sort: p.sort ?? 0,
     limit_gb: p.limitGb ?? null,
     available_for: p.availableFor === 'priority' ? 'priority' : 'all',
@@ -224,13 +224,15 @@ export function backupServerLinksForUser(userId: string, kind?: 'whitelist' | 'o
       `SELECT id, kind, owner_user_id FROM backup_subscriptions
        WHERE enabled = 1
          AND (owner_user_id = @uid OR (owner_user_id IS NULL AND (available_for = 'all' OR @priority = 1)))
-         AND (@kind IS NULL OR kind = @kind)
+         AND (@kind IS NULL OR kind = @kind OR kind = 'both')
        ORDER BY owner_user_id IS NULL DESC, sort, created_at`,
     )
     .all({ uid: userId, priority: user.priorityAccess ? 1 : 0, kind: kind ?? null }) as Array<{ id: string; kind: string; owner_user_id: string | null }>;
   const out: ReserveLink[] = [];
   for (const s of subs) {
-    const k: 'whitelist' | 'outage' = s.kind === 'outage' ? 'outage' : 'whitelist';
+    // «Оба назначения»: в выдаче под конкретную корзину — её именем; без корзины — 'whitelist'
+    // (выдача всего пула ниже всё равно убирает повторы ссылок).
+    const k: 'whitelist' | 'outage' = kind ?? (s.kind === 'outage' ? 'outage' : 'whitelist');
     const personal = s.owner_user_id != null;
     const rows = db
       .prepare("SELECT * FROM backup_servers WHERE subscription_id = ? AND enabled = 1 AND link != '' ORDER BY sort")
@@ -257,7 +259,7 @@ export function addBackupTraffic(userId: string, subscriptionId: string, bytes: 
 
 /** Отнести резервный расход на подписку, которой принадлежит сервер host (в пуле пользователя).
  *  Клиент знает только host сервера — не внутренние id подписок; сопоставляем здесь. */
-export function attributeBackupTraffic(userId: string, host: string, bytes: number): boolean {
+export function attributeBackupTraffic(userId: string, host: string, bytes: number, clientKind?: 'whitelist' | 'outage'): boolean {
   if (!host || !(bytes > 0)) return false;
   const user = getUser(userId);
   if (!user) return false;
@@ -273,8 +275,11 @@ export function attributeBackupTraffic(userId: string, host: string, bytes: numb
     .get({ host, uid: userId, priority: user.priorityAccess ? 1 : 0 }) as { sub_id: string; kind?: string } | undefined;
   if (!row) return false;
   addBackupTraffic(userId, row.sub_id, bytes);
-  // Помесячный учёт по КОРЗИНЕ — для мягких лимитов (см. reservePoolForUser).
-  addMonthlyUsage(userId, row.kind === 'outage' ? 'outage' : 'whitelist', bytes);
+  // Помесячный учёт по КОРЗИНЕ — для мягких лимитов (см. reservePoolForUser). Подписка на
+  // оба назначения: корзину называет клиент (новые приложения), иначе — обход белых списков
+  // (повседневный случай; аварийный режим редкий и короткий).
+  const k = reserveKindOf(row.kind);
+  addMonthlyUsage(userId, k === 'both' ? (clientKind ?? 'whitelist') : k, bytes);
   return true;
 }
 

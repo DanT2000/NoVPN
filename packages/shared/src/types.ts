@@ -326,6 +326,13 @@ export interface SubClient {
   hits: number;
 }
 
+/** Назначение резервной подписки. */
+export type ReserveKind = 'whitelist' | 'outage' | 'both';
+/** Нормализация назначения из ввода/БД: неизвестное → 'whitelist' (как раньше). */
+export function reserveKindOf(v: unknown): ReserveKind {
+  return v === 'outage' || v === 'both' ? v : 'whitelist';
+}
+
 /** Внешняя резервная подписка (сторонний провайдер) — аварийный пул. */
 export interface BackupSubscription {
   id: string;
@@ -338,8 +345,9 @@ export interface BackupSubscription {
   /** HWID, если провайдер его требует. */
   hwid: string | null;
   enabled: boolean;
-  /** Корзина: 'whitelist' — обход белых списков; 'outage' — аварийный (наш сервер лёг). */
-  kind: 'whitelist' | 'outage';
+  /** Назначение: 'whitelist' — обход белых списков; 'outage' — аварийный (наш сервер лёг);
+   *  'both' — одна и та же подписка служит и тем, и другим (21.12.2026). */
+  kind: ReserveKind;
   /** Порядок перебора (меньше — раньше). Безлимитные/дешёвые выше, лимитные — в конец. */
   sort: number;
   /** Кому доступна: 'all' — всем с доступом к резерву; 'priority' — только приоритетным. */
@@ -517,6 +525,9 @@ export interface AppSettings {
   /** Слать администратору ежедневную сводку (трафик/пользователи/ошибки). По умолчанию
    *  ВКЛ, если задан adminTelegramChatId. */
   dailyDigest?: boolean;
+  /** Сообщать администратору о необычном расходе: один человек за сутки израсходовал
+   *  больше, чем трое следующих вместе (и не меньше 5 ГБ). Отсутствие поля = ВКЛ. */
+  notifyTrafficAnomaly?: boolean;
   /** Ссылки на расширение для браузера (страница «Скачать»). Пусто → кнопка «скоро».
    *  У каждого браузера своя ссылка; Edge/Яндекс при пустом поле наследуют Chrome-ссылку
    *  (одно и то же расширение из Chrome Web Store ставится во все Chromium-браузеры). */

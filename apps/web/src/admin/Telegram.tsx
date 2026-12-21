@@ -6,6 +6,7 @@ import { useApp } from '../store/AppStore';
 import { api } from '../api';
 import type { SaveTelegramInput } from '../api/types';
 import { Chip, Field, Panel, Toggle } from '../components/ui';
+import { SETTINGS_TAB_KEY } from './Settings';
 
 /** Отмеченные серверы-прокси бота (прежний одиночный выбор — как список из одного). */
 function savedProxyIds(tg: { proxyServerIds?: string[]; proxyServerId?: string | null } | null | undefined): string[] {
@@ -148,6 +149,21 @@ export function Telegram() {
               {testResult.message}
             </div>
           ) : null}
+          <span className="small muted">
+            Какие уведомления присылать вам (сбои, сводка за сутки, необычный расход) —{' '}
+            <a
+              href="/admin/settings"
+              style={{ color: 'var(--link)' }}
+              onClick={(e) => {
+                e.preventDefault();
+                try { sessionStorage.setItem(SETTINGS_TAB_KEY, 'notify'); } catch { /* приватный режим */ }
+                goAdmin('settings');
+              }}
+            >
+              Настройки → Уведомления
+            </a>
+            .
+          </span>
         </Panel>
 
         {/* Прокси */}

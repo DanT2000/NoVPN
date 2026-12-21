@@ -332,10 +332,23 @@ export async function notifyAdmin(text: string, opts: { key?: string; minGapMs?:
   if (notifyThrottle.size > 200) notifyThrottle.clear();
   try {
     await tgApi('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true }, undefined, AbortSignal.timeout(15000));
-  } catch {
-    /* бот/сеть недоступны — уведомление не критично */
+  } catch (e) {
+    // Бот/сеть недоступны — работу не роняем, но и не молчим: 20.12.2026 владелец не получил
+    // уведомление, и понять, ушло ли оно, было не по чему. Отметка в «Логах» (warn — в Telegram
+    // не пересылается, петли нет), не чаще раза в 30 минут.
+    const now2 = Date.now();
+    if (now2 - lastNotifyFailAt > 30 * 60 * 1000) {
+      lastNotifyFailAt = now2;
+      const why = e instanceof Error ? e.message : 'ошибка';
+      try {
+        repo.addJobError('панель', `Не удалось отправить уведомление в Telegram (${why.slice(0, 120)}): «${text.replace(/\s+/g, ' ').slice(0, 90)}»`, 'warn');
+      } catch {
+        /* журнал недоступен — тем более молчим */
+      }
+    }
   }
 }
+let lastNotifyFailAt = 0;
 
 /** Личное уведомление пользователю. Молча ничего не делает, если бот выключен или
  *  человек не привязал Telegram: уведомление — приятное дополнение, а не операция,
@@ -500,6 +513,28 @@ function siteUrlForUser(user: { id: string }): string | null {
   const base = repo.publicBaseUrl();
   const tok = repo.getAccessToken(user.id);
   return base && tok ? `${base}/k/${tok}` : null;
+}
+
+/** Как привязать Telegram — ответ тем, кого бот ещё не знает. Раньше была одна строка
+ *  «откройте личный кабинет на сайте» — без адреса сайта и без шагов (владелец 21.12.2026:
+ *  «так ты сайт дай… что за сайт для начала?»). */
+export function linkHelp(lead: string, base: string, brand: string): { text: string; kb: Kb } {
+  const host = base.replace(/^https?:\/\//i, '');
+  const text =
+    `${lead}\n\n` +
+    `Чтобы я вас узнал, привяжите Telegram — это делается один раз:\n\n` +
+    `1️⃣ Откройте свой личный кабинет ${brand} — по личной ссылке, которую прислал администратор` +
+    (host ? ` (сайт ${host}).` : '.') +
+    `\n2️⃣ Нажмите там «Привязать Telegram».\n` +
+    `3️⃣ Telegram вернёт вас сюда — нажмите «Запустить».\n\n` +
+    `После этого здесь можно получать настройки для подключения, смотреть свои устройства и инструкции.\n\n` +
+    `Нет личной ссылки — напишите администратору.`;
+  return { text, kb: base ? [[{ text: `🌐 Открыть ${host}`, url: base }]] : [] };
+}
+
+async function sendLinkHelp(chatId: number, lead: string): Promise<void> {
+  const h = linkHelp(lead, repo.publicBaseUrl(), repo.brandName());
+  await send(chatId, h.text, h.kb.length ? { kb: h.kb } : {});
 }
 
 /** Клавиатура под сообщением с конфигом: «Открыть на сайте» (URL) + приложения + меню. */
@@ -670,12 +705,12 @@ async function handleUpdate(u: Record<string, any>): Promise<void> {
     if (!payload) {
       const linked = findUser(chatId, handle);
       if (linked) return showMenu(chatId, linked);
-      await send(chatId, 'Привет! Чтобы привязать Telegram, откройте личный кабинет на сайте и нажмите «Привязать Telegram».');
+      await sendLinkHelp(chatId, `👋 Привет! Я бот ${repo.brandName()}.`);
       return;
     }
   } else if (cmd) {
     // /menu, /config и т.п. без привязки — подсказываем, как привязаться.
-    await send(chatId, 'Сначала привяжите Telegram: откройте личный кабинет на сайте и нажмите «Привязать Telegram».');
+    await sendLinkHelp(chatId, 'Сначала привяжите Telegram — так я узнаю, чей это аккаунт.');
     return;
   } else {
     payload = text;
@@ -700,13 +735,13 @@ async function handleUpdate(u: Record<string, any>): Promise<void> {
   if (!user) {
     const linked = findUser(chatId, handle);
     if (linked) return showMenu(chatId, linked);
-    await send(chatId, 'Не удалось привязать. Откройте личный кабинет на сайте и нажмите «Привязать Telegram».');
+    await sendLinkHelp(chatId, 'Не получилось привязать: ссылка устарела или уже использована.');
     return;
   }
   repo.updateUserFields(user.id, { telegram: handle });
   repo.setTelegramChatId(user.id, chatId);
   repo.addHistory(user.id, `Привязан Telegram: ${handle}`);
-  await send(chatId, `Готово, ${user.name}! Telegram привязан. ✅`);
+  await send(chatId, `✅ Готово, ${user.name}! Telegram привязан — теперь я вас знаю.`);
   await showMenu(chatId, user);
 }
 
@@ -736,7 +771,7 @@ async function handleCallback(cb: Record<string, any>): Promise<void> {
   const handle = handleOf(cb.from ?? {}, chatId);
   const user = findUser(chatId, handle);
   if (!user) {
-    await send(chatId, 'Сначала привяжите Telegram: откройте личный кабинет на сайте и нажмите «Привязать Telegram».');
+    await sendLinkHelp(chatId, 'Сначала привяжите Telegram — так я узнаю, чей это аккаунт.');
     return;
   }
   repo.setTelegramChatId(user.id, chatId); // бэкофилл chat_id для рассылки

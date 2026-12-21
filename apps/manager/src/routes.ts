@@ -12,7 +12,7 @@ import type {
   TelegramSettings,
   User,
 } from '@novpn/shared';
-import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon } from '@novpn/shared';
+import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf } from '@novpn/shared';
 import type { ProxyFallback, GroupRules, GroupApplyPreview, Server, ServerRelay } from '@novpn/shared';
 import { config } from './config.js';
 import { requireAdmin, requireUserOrAdmin } from './middleware/auth.js';
@@ -833,7 +833,8 @@ router.get('/sub/:token/backup', (req, res) => {
   const kp = String(req.query.kind ?? '');
   const kind = kp === 'whitelist' || kp === 'outage' ? kp : undefined;
   const pool = backupRepo.reservePoolForUser(u.id, kind);
-  const links = pool.links.map((e) => e.link).filter(Boolean);
+  // Подписка «на оба назначения» во всём пуле встречается дважды — ссылки без повторов.
+  const links = [...new Set(pool.links.map((e) => e.link).filter(Boolean))];
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Profile-Title', 'NoVPN Reserve');
@@ -934,14 +935,17 @@ router.post('/sub/:token/backup/usage', (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
   if (!u || !u.isActive) return res.status(404).json(err('not_found', 'Подписка не найдена.'));
   const body = req.body ?? {};
-  const items: Array<{ host?: unknown; bytes?: unknown }> = Array.isArray(body.items)
+  const items: Array<{ host?: unknown; bytes?: unknown; kind?: unknown }> = Array.isArray(body.items)
     ? body.items
     : [{ host: body.host, bytes: body.bytes }];
   let counted = 0;
   for (const it of items.slice(0, 50)) {
     const host = String(it.host ?? '').trim();
     const bytes = Math.trunc(Number(it.bytes));
-    if (host && Number.isFinite(bytes) && bytes > 0 && backupRepo.attributeBackupTraffic(u.id, host, bytes)) counted += 1;
+    // kind — в каком режиме клиент был на резерве (новые приложения); нужен для подписок
+    // «на оба назначения», чтобы расход лёг в правильный лимит.
+    const ck = it.kind === 'outage' || it.kind === 'whitelist' ? it.kind : undefined;
+    if (host && Number.isFinite(bytes) && bytes > 0 && backupRepo.attributeBackupTraffic(u.id, host, bytes, ck)) counted += 1;
   }
   res.json({ ok: true, counted });
 });
@@ -3218,7 +3222,7 @@ router.post('/api/admin/backup', requireAdmin, (req, res) => {
     userAgent: b.userAgent ? String(b.userAgent).slice(0, 200) : null,
     hwid: b.hwid ? String(b.hwid).slice(0, 200) : null,
     enabled: b.enabled !== false,
-    kind: b.kind === 'outage' ? 'outage' : 'whitelist',
+    kind: reserveKindOf(b.kind),
     sort: Number.isFinite(Number(b.sort)) ? Math.trunc(Number(b.sort)) : 0,
     availableFor: b.availableFor === 'priority' ? 'priority' : 'all',
     limitGb: b.limitGb == null || b.limitGb === '' ? null : Math.max(0, Number(b.limitGb)) || null,
@@ -3245,7 +3249,7 @@ router.patch('/api/admin/backup/:id', requireAdmin, (req, res) => {
   if (b.userAgent !== undefined) fields.user_agent = b.userAgent ? String(b.userAgent).slice(0, 200) : null;
   if (b.hwid !== undefined) fields.hwid = b.hwid ? String(b.hwid).slice(0, 200) : null;
   if (b.enabled !== undefined) fields.enabled = b.enabled ? 1 : 0;
-  if (b.kind !== undefined) fields.kind = b.kind === 'outage' ? 'outage' : 'whitelist';
+  if (b.kind !== undefined) fields.kind = reserveKindOf(b.kind);
   if (b.sort !== undefined) fields.sort = Math.trunc(Number(b.sort)) || 0;
   if (b.availableFor !== undefined) fields.available_for = b.availableFor === 'priority' ? 'priority' : 'all';
   if (b.limitGb !== undefined) fields.limit_gb = b.limitGb == null || b.limitGb === '' ? null : Math.max(0, Number(b.limitGb)) || null;

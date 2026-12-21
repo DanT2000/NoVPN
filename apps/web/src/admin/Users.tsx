@@ -1,7 +1,7 @@
 // A2 — Список пользователей: поиск, фильтры, строки со статусами.
 
 import { useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import type { User } from '@novpn/shared';
 import { useApp } from '../store/AppStore';
 import { Chip, Pill, Panel, EmptyState, ScreenHeader, Loading, Toggle } from '../components/ui';
@@ -37,6 +37,15 @@ const CATEGORIES = ['Общие', 'Семья', 'Друзья', 'Работа', 
 // Сортировка списка. «За 30 дней» — из почасового учёта: кто тратит СЕЙЧАС, а не за
 // всё время; пока учёт копится, у всех там нули и порядок остаётся по имени.
 type SortKey = 'name' | 'traffic' | 'traffic30' | 'activity';
+function FilterRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '96px 1fr', gap: 8, alignItems: 'start' }}>
+      <span className="small muted" style={{ paddingTop: 6 }}>{label}</span>
+      <div className="chip-row">{children}</div>
+    </div>
+  );
+}
+
 const SORTS: Array<{ key: SortKey; label: string }> = [
   { key: 'name', label: 'По имени' },
   { key: 'traffic', label: 'По трафику' },
@@ -154,32 +163,25 @@ export function Users() {
           onChange={(e) => setQuery(e.target.value)}
         />
 
-        <div className="chip-row">
-          {FILTERS.map((f) => (
-            <Chip
-              key={f.key}
-              label={f.label}
-              size="sm"
-              active={filter === f.key}
-              onClick={() => setFilter(f.key)}
-            />
-          ))}
-        </div>
-
-        <div className="chip-row">
-          <span className="small muted" style={{ alignSelf: 'center', marginRight: 4 }}>Группа:</span>
-          <Chip label="Все" size="sm" active={catFilter === 'all'} onClick={() => setCatFilter('all')} />
-          {catList.map((c) => (
-            <Chip key={c} label={c} size="sm" active={catFilter === c} onClick={() => setCatFilter(c)} />
-          ))}
-        </div>
-
-        <div className="chip-row">
-          <span className="small muted" style={{ alignSelf: 'center', marginRight: 4 }}>Сортировка:</span>
-          {SORTS.map((s) => (
-            <Chip key={s.key} label={s.label} size="sm" active={sort === s.key} onClick={() => setSort(s.key)} />
-          ))}
-          {fav.size > 0 ? <span className="small muted" style={{ alignSelf: 'center', marginLeft: 6 }}>★ избранные — всегда сверху</span> : null}
+        {/* Три ряда фильтров с подписями одной ширины — чипы начинаются с одной линии. */}
+        <div className="stack" style={{ gap: 8 }}>
+          <FilterRow label="Статус">
+            {FILTERS.map((f) => (
+              <Chip key={f.key} label={f.label} size="sm" active={filter === f.key} onClick={() => setFilter(f.key)} />
+            ))}
+          </FilterRow>
+          <FilterRow label="Группа">
+            <Chip label="Все" size="sm" active={catFilter === 'all'} onClick={() => setCatFilter('all')} />
+            {catList.map((c) => (
+              <Chip key={c} label={c} size="sm" active={catFilter === c} onClick={() => setCatFilter(c)} />
+            ))}
+          </FilterRow>
+          <FilterRow label="Сортировка">
+            {SORTS.map((s) => (
+              <Chip key={s.key} label={s.label} size="sm" active={sort === s.key} onClick={() => setSort(s.key)} />
+            ))}
+            {fav.size > 0 ? <span className="small muted" style={{ alignSelf: 'center', marginLeft: 6 }}>★ избранные — всегда сверху</span> : null}
+          </FilterRow>
         </div>
 
         {shown.length === 0 ? (

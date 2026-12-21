@@ -16,7 +16,7 @@ process.env.ENCRYPTION_KEY = '0'.repeat(64);
 process.env.SESSION_SECRET = 'test-secret';
 
 const { sshGuardApplyScript, sshGuardOffScript, sshAllowFwScript, SSH_GUARD_CONFIRM_SCRIPT, installCheckScript, parseInstallCheck } = await import('../src/services/sshServer.js');
-const { noteUnreachable, settleUnreachable, tlsAnswers, UNREACHABLE_STREAK } = await import('../src/services/sync.js');
+const { noteUnreachable, settleUnreachable, tlsAnswers, UNREACHABLE_STREAK, UNREACHABLE_RE } = await import('../src/services/sync.js');
 const repo = await import('../src/repo.js');
 
 const noBash = spawnSync('bash', ['--version']).error ? 'bash недоступен' : false;
@@ -176,6 +176,12 @@ test('«сервер недоступен»: проход со связью не
   await settleUnreachable('Г', 's_d', { verify: down });
   assert.equal(level('Г', 'error'), 1);
   assert.match(errs('Г')[0]!.text, /^Сервер недоступен: .*повторный вход и VPN-порт тоже не ответили\)$/);
+  // Связь вернулась после тревоги — отметка «снова на связи» (и сообщение админу), один раз.
+  assert.equal(await settleUnreachable('Г', 's_d'), 0);
+  assert.equal(await settleUnreachable('Г', 's_d'), 0);
+  assert.equal(errs('Г').filter((e) => /^Сервер снова на связи/.test(e.text)).length, 1);
+  // После «перепроверка прошла» (без тревоги) «снова на связи» не пишем.
+  assert.equal(errs('Б').filter((e) => /снова на связи/.test(e.text)).length, 0);
 
   // Перепроверка сама упала — считаем «не отвечает» (тревога не теряется).
   noteUnreachable('s_e', 'Timed out while waiting for handshake');
@@ -183,6 +189,13 @@ test('«сервер недоступен»: проход со связью не
   noteUnreachable('s_e', 'Timed out while waiting for handshake');
   await settleUnreachable('Д', 's_e', { verify: async () => { throw new Error('boom'); } });
   assert.equal(level('Д', 'error'), 1);
+});
+
+// 20.12.2026: «Keepalive timeout» по «Франции 1» ушёл в журнал ошибкой синхронизации AWG —
+// выглядело как падение сервера. Обрыв SSH-соединения — это «нет связи», а не поломка операции.
+test('обрыв SSH по keepalive считается «нет связи», а не ошибкой операции', () => {
+  for (const m of ['Keepalive timeout', 'Timed out while waiting for handshake', 'read ECONNRESET', 'connect ETIMEDOUT 1.2.3.4:22', 'SSH: таймаут', 'Not connected']) assert.match(m, UNREACHABLE_RE, m);
+  for (const m of ['awg: command not found', 'Permission denied (publickey)', 'exit 1: no such file']) assert.doesNotMatch(m, UNREACHABLE_RE, m);
 });
 
 test('tlsAnswers: закрытый порт — «не отвечает», без зависания', async () => {

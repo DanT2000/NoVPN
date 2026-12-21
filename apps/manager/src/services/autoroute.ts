@@ -14,6 +14,7 @@
 
 import crypto from 'node:crypto';
 import * as repo from '../repo.js';
+import { getSetting, setSetting } from '../db.js';
 import type {
   AutoRouteBuildResult,
   AutoRouteBuildSource,
@@ -530,8 +531,52 @@ export async function autoRouteTick(): Promise<void> {
         repo.addJobError('Маршрутизация', `AutoRoute: автообновление не прошло — ${e instanceof Error ? e.message : 'сбой'}`, 'warn');
       }
     }
+    checkStaleSources();
   } finally {
     autoRouteRunning = false;
+  }
+}
+
+/** Сколько источник может не обновляться, прежде чем будить админа. */
+export const STALE_SOURCE_MS = 24 * 3600_000;
+
+/** Источники, которые давно не удаётся скачать (включённые, с ошибкой, последний успех
+ *  раньше `STALE_SOURCE_MS` назад или не было вовсе — тогда считаем от создания). */
+export function staleSources(
+  rows: Array<{ title: string; url: string; enabled: boolean; status: string; statusReason: string; lastOkAt: string | null; createdAt?: string | null }>,
+  now = Date.now(),
+): Array<{ title: string; reason: string; sinceMs: number }> {
+  const out: Array<{ title: string; reason: string; sinceMs: number }> = [];
+  for (const r of rows) {
+    if (!r.enabled || r.status !== 'error') continue;
+    const okAt = Date.parse(r.lastOkAt ?? r.createdAt ?? '');
+    if (!Number.isFinite(okAt) || now - okAt < STALE_SOURCE_MS) continue;
+    out.push({ title: r.title || r.url, reason: r.statusReason || 'ошибка', sinceMs: now - okAt });
+  }
+  return out;
+}
+
+/**
+ * 21.12.2026: зеркало ghfast.top умерло, и списки AutoRoute месяц не обновлялись — в панели
+ * у источников горела «ошибка», но в Telegram не пришло ничего. Теперь: если включённый
+ * источник не скачивается дольше суток — одна запись-ошибка (она же уведомление админу),
+ * не чаще раза в сутки (отметка в БД, чтобы перезапуск панели не повторял).
+ */
+function checkStaleSources(): void {
+  try {
+    const rows = repo.listAutoRouteDatasets().flatMap((ds) =>
+      repo.listAutoRouteSources(ds).map((s) => ({ ...s, createdAt: (repo.getAutoRouteSourceRow(s.id)?.created_at as string | undefined) ?? null })),
+    );
+    const stale = staleSources(rows);
+    if (!stale.length) return;
+    const last = getSetting<string>('autoroute_stale_alert_at', '');
+    if (last && Date.now() - Date.parse(last) < STALE_SOURCE_MS) return;
+    setSetting('autoroute_stale_alert_at', repo.nowIso());
+    const days = (ms: number) => Math.max(1, Math.floor(ms / 86400_000));
+    const list = stale.map((s) => `«${s.title}» — ${days(s.sinceMs)} дн. (${s.reason.slice(0, 80)})`).join('; ');
+    repo.addJobError('Маршрутизация', `Списки AutoRoute давно не обновляются: ${list}. Проверьте адреса в «Умной маршрутизации».`);
+  } catch {
+    /* проверка — не повод ронять автообновление */
   }
 }
 

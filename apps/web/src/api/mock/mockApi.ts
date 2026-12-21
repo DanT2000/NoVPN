@@ -1066,7 +1066,7 @@ export const mockApi: ApiClient = {
       userAgent: body.userAgent?.trim() ? body.userAgent.trim() : null,
       hwid: body.hwid?.trim() ? body.hwid.trim() : null,
       enabled: body.enabled !== false,
-      kind: body.kind === 'outage' ? 'outage' : 'whitelist',
+      kind: body.kind === 'outage' || body.kind === 'both' ? body.kind : 'whitelist',
       sort: Number(body.sort) || 0,
       availableFor: body.availableFor === 'priority' ? 'priority' : 'all',
       limitGb: body.limitGb == null ? null : Number(body.limitGb) || null,

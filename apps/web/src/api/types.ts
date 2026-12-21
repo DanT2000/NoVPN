@@ -98,8 +98,8 @@ export interface BackupInput {
   userAgent?: string | null;
   hwid?: string | null;
   enabled?: boolean;
-  /** Корзина: обход белых списков / аварийный (наш сервер лёг). */
-  kind?: 'whitelist' | 'outage';
+  /** Назначение: обход белых списков / аварийный (наш сервер лёг) / оба. */
+  kind?: 'whitelist' | 'outage' | 'both';
   /** Порядок перебора (меньше — раньше). */
   sort?: number;
   /** Кому доступна: всем с доступом к резерву / только приоритетным. */
