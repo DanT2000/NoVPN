@@ -456,7 +456,17 @@ export function searchRules(query: string, dataset = DATASET, limit = 50): AutoR
     const partial = !exact && !parent && r.v.includes(q);
     if (!exact && !parent && !partial) continue;
     const s = sources.get(r.s);
-    hits.push({ kind: r.k, value: r.v, action: r.a, sourceId: r.s, sourceTitle: s?.title ?? r.s, priority: s?.priority ?? 999 });
+    // Встроенные правила — не запись в таблице источников: без этого поиск показывал
+    // голый `rs_builtin`. Они и в сборке побеждают первыми — отсюда приоритет 0.
+    const builtin = r.s === BUILTIN_SOURCE_ID;
+    hits.push({
+      kind: r.k,
+      value: r.v,
+      action: r.a,
+      sourceId: r.s,
+      sourceTitle: builtin ? BUILTIN_SOURCE_TITLE : (s?.title ?? r.s),
+      priority: builtin ? 0 : (s?.priority ?? 999),
+    });
     if (hits.length >= limit * 4) break;
   }
   // Точные и родительские совпадения — первыми, затем частичные; внутри — по приоритету.

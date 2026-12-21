@@ -4,8 +4,8 @@
     {
       "name": "upstream",
       "version": 2,
-      "sha256": "7a30e2b23bebf32e93c760326bb8dc1b23328adf0f2e4f968a4b9dfc31725305",
-      "bytes": 1502,
+      "sha256": "f61b6f3b2c737c68987cb5b5c1645683c864105d8d5e00ebdb620cc1c10b2a91",
+      "bytes": 2911,
       "updatedAt": "2026-08-28T00:00:00.000Z",
       "url": "https://panel.example/routing/upstream.json"
     },
@@ -20,8 +20,8 @@
     {
       "name": "geosite",
       "version": 1,
-      "sha256": "3d62712f28e63c05c3695c8d7b94f349db76119a50193e34f5c1b0649471dd62",
-      "bytes": 980,
+      "sha256": "ab019bca97fba771d3ad8e5d81d024de5f494d3631162e4126d705b47eb1deb8",
+      "bytes": 2253,
       "updatedAt": "2026-08-28T00:00:00.000Z",
       "url": "https://panel.example/routing/autoroute/geosite.dat"
     },

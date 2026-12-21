@@ -12,7 +12,7 @@
 import type { ParsedRule } from './routingRules.js';
 
 export const BUILTIN_SOURCE_ID = 'rs_builtin';
-export const BUILTIN_SOURCE_TITLE = 'Встроенные · Telegram (подсети дата-центров)';
+export const BUILTIN_SOURCE_TITLE = 'Встроенные · Telegram и нейросети';
 
 export const TELEGRAM_CIDRS: string[] = [
   // Официальный cidr.txt (сверено 28.08.2026).
@@ -111,6 +111,92 @@ export const CLAUDE_DOMAINS: string[] = [
   'intercomcdn.com',
 ];
 
+/** Нейросети и их хозяйство — ВСЕГДА через VPN, независимо от внешних списков
+ *  (владелец 21.12.2026: «все нейросети… категорично»). В тот день ChatGPT в Edge
+ *  писал «у вас другой IP»: внешняя база chatgpt.com содержала, но правила — не
+ *  гарантия, если домен из базы выпадет или упрётся в потолок телефонного конфига.
+ *  Встроенные идут первыми и потолок их не режет. Тот же состав зашит в NoVPN Desktop
+ *  (core.rs, AI_DOMAINS) — там он стоит выше списков и приложений «напрямую».
+ *  Пересечения с OPENAI_DOMAINS/CLAUDE_DOMAINS снимает builtinRules(). */
+export const AI_DOMAINS: string[] = [
+  // OpenAI: ChatGPT, Codex, Sora, API.
+  'openai.com',
+  'chatgpt.com',
+  'chat.com',
+  'oaistatic.com',
+  'oaiusercontent.com',
+  'sora.com',
+  // Google: Gemini, AI Studio, NotebookLM, Gemini CLI.
+  'gemini.google.com',
+  'gemini.google',
+  'aistudio.google.com',
+  'ai.google.dev',
+  'makersuite.google.com',
+  'alkalimakersuite-pa.clients6.google.com',
+  'generativelanguage.googleapis.com',
+  'cloudcode-pa.googleapis.com',
+  'notebooklm.google.com',
+  'notebooklm.google',
+  'labs.google',
+  'deepmind.google',
+  'deepmind.com',
+  // Microsoft Copilot.
+  'copilot.microsoft.com',
+  'copilot.cloud.microsoft',
+  'sydney.bing.com',
+  // xAI, Perplexity, Mistral, Meta AI.
+  'x.ai',
+  'grok.com',
+  'perplexity.ai',
+  'perplexity.com',
+  'pplx.ai',
+  'mistral.ai',
+  'meta.ai',
+  // Редакторы с ИИ и помощники для кода.
+  'cursor.sh',
+  'cursorapi.com',
+  'windsurf.com',
+  'codeium.com',
+  'codeiumdata.com',
+  'jetbrains.ai',
+  'augmentcode.com',
+  'tabnine.com',
+  'sourcegraph.com',
+  'v0.dev',
+  'v0.app',
+  'bolt.new',
+  'lovable.dev',
+  'replit.com',
+  // Агрегаторы и API моделей.
+  'poe.com',
+  'openrouter.ai',
+  'groq.com',
+  'together.ai',
+  'together.xyz',
+  'fireworks.ai',
+  'replicate.com',
+  'cohere.com',
+  'cohere.ai',
+  'character.ai',
+  // Картинки, видео, голос, музыка.
+  'midjourney.com',
+  'ideogram.ai',
+  'leonardo.ai',
+  'krea.ai',
+  'runwayml.com',
+  'pika.art',
+  'lumalabs.ai',
+  'heygen.com',
+  'synthesia.io',
+  'elevenlabs.io',
+  'suno.com',
+  'suno.ai',
+  'udio.com',
+  // Голосовой режим ChatGPT (WebRTC через LiveKit) и флаги функций (Statsig).
+  'livekit.cloud',
+  'statsig.com',
+];
+
 /** Подсети Anthropic (AS399358): Claude Code ходит и по голому адресу, без имени, —
  *  доменное правило такой запрос не видит. */
 export const CLAUDE_CIDRS: string[] = ['160.79.104.0/23', '2607:6bc0::/48'];
@@ -153,8 +239,11 @@ export function builtinRules(): BuiltinRule[] {
     ...TELEGRAM_CIDRS.map((v) => ({ kind: 'ip' as const, value: v, action: 'vpn' as const })),
     ...CLAUDE_CIDRS.map((v) => ({ kind: 'ip' as const, value: v, action: 'vpn' as const })),
     ...TELEGRAM_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'vpn' as const })),
-    ...OPENAI_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'vpn' as const })),
-    ...CLAUDE_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'vpn' as const })),
+    ...[...new Set([...OPENAI_DOMAINS, ...CLAUDE_DOMAINS, ...AI_DOMAINS])].map((v) => ({
+      kind: 'domain' as const,
+      value: v,
+      action: 'vpn' as const,
+    })),
     ...DIRECT_DOMAINS.map((v) => ({ kind: 'domain' as const, value: v, action: 'direct' as const })),
   ];
 }

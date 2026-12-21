@@ -294,15 +294,19 @@ test('geoTagRules: конфиг для клиента с DAT — только с
 
 test('searchRules: точное, родительский домен и частичное совпадение, с источником и приоритетом', async () => {
   const s = repo.addAutoRouteSource({ title: 'Поисковый', url: 'https://src/search.lst', action: 'vpn' });
-  stubFetch('openai.com\nyoutube.com\n');
+  stubFetch('example-search.org\nyoutube.com\nchatgpt.com\n');
   await autoroute.refreshSource(s.id);
   autoroute.buildDataset();
-  const exact = autoroute.searchRules('openai.com');
-  assert.equal(exact[0]!.value, 'openai.com');
+  const exact = autoroute.searchRules('example-search.org');
+  assert.equal(exact[0]!.value, 'example-search.org');
   assert.equal(exact[0]!.sourceTitle, 'Поисковый');
   assert.equal(exact[0]!.action, 'vpn');
-  const parent = autoroute.searchRules('api.openai.com');
-  assert.equal(parent[0]!.value, 'openai.com', 'поддомен находит правило родителя');
+  const parent = autoroute.searchRules('api.example-search.org');
+  assert.equal(parent[0]!.value, 'example-search.org', 'поддомен находит правило родителя');
+  // Нейросети встроены: поиск называет источник по-человечески, а не `rs_builtin`.
+  const ai = autoroute.searchRules('chatgpt.com');
+  assert.equal(ai[0]!.sourceTitle, 'Встроенные · Telegram и нейросети');
+  assert.equal(ai[0]!.action, 'vpn');
   const partial = autoroute.searchRules('tube');
   assert.ok(partial.some((h) => h.value === 'youtube.com'));
   assert.deepEqual(autoroute.searchRules('   '), []);

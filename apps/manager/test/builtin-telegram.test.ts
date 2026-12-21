@@ -15,7 +15,7 @@ process.env.DATABASE_PATH = path.join(tmp, 'database.sqlite');
 process.env.ENCRYPTION_KEY = '0'.repeat(64);
 process.env.SESSION_SECRET = 'test';
 
-const { TELEGRAM_CIDRS, TELEGRAM_DOMAINS, OPENAI_DOMAINS, CLAUDE_DOMAINS, DIRECT_DOMAINS, builtinRules } = await import('../src/lib/builtinRoutes.js');
+const { TELEGRAM_CIDRS, TELEGRAM_DOMAINS, OPENAI_DOMAINS, CLAUDE_DOMAINS, AI_DOMAINS, DIRECT_DOMAINS, builtinRules } = await import('../src/lib/builtinRoutes.js');
 const { parseRuleLine } = await import('../src/lib/routingRules.js');
 const repo = await import('../src/repo.js');
 const { db } = await import('../src/db.js');
@@ -62,6 +62,21 @@ test('Claude: свой слой поверх внешних списков, с �
   assert.ok(!CLAUDE_DOMAINS.includes('challenges.cloudflare.com'));
   // Ничего из Claude не пересекается с «напрямую».
   assert.ok(!CLAUDE_DOMAINS.some((d) => DIRECT_DOMAINS.includes(d)));
+});
+
+test('нейросети: всегда через VPN, без дублей и без пересечения с «напрямую»', () => {
+  const rules = builtinRules();
+  for (const d of ['chatgpt.com', 'openai.com', 'gemini.google.com', 'grok.com', 'perplexity.ai', 'mistral.ai', 'claude.ai', 'githubcopilot.com', 'cursor.com', 'midjourney.com']) {
+    const r = rules.find((x) => x.kind === 'domain' && x.value === d);
+    assert.ok(r, `${d} нет во встроенных`);
+    assert.equal(r!.action, 'vpn');
+  }
+  const domains = rules.filter((r) => r.kind === 'domain').map((r) => r.value);
+  assert.equal(new Set(domains).size, domains.length, 'дублей нет');
+  assert.ok(!AI_DOMAINS.some((d) => DIRECT_DOMAINS.includes(d)));
+  // Общий для тысяч сайтов Google/Cloudflare целиком в туннель не тащим.
+  for (const d of ['google.com', 'googleapis.com', 'challenges.cloudflare.com', 'cloudflare.com'])
+    assert.ok(!AI_DOMAINS.includes(d), `${d} слишком широк`);
 });
 
 // Внешние списки заворачивают в VPN только ЧАСТЬ GitHub (api.github.com и Copilot),
