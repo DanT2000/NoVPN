@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.49",
+  "version": "0.3.50",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "3bae753dea5ee612287760e52d6d4986ef491847ae08eb9cbe5cc8f298ef91bc",
-  "signature": "HwAvUmzoI/krEv/MF9znG/M5U8pO+enpmIYegeNnypJYlR8bCtdwU+rBASayOUGQnZ8e3miJjwlxy/VGTSzkCg==",
-  "sizeBytes": 19898818,
-  "notes": "Нейросети (ChatGPT, Claude, Gemini, Copilot, Perplexity, Grok и др.) теперь всегда идут через VPN — даже если браузер обращается к ним по голому IP после сна или гибернации. После выхода из сна VPN переподключается сам. Сторож утечек: если нейросеть пошла мимо VPN, соединение рвётся и VPN переподключается."
+  "sha256": "631e5dacf43466dbc9f627e160839f96e1627a65dc9f79886a70fdd447b77a55",
+  "signature": "tQ1bTwldQcWqrizxgg/FkUZyr/uvLMvzikxBlz6A9SB/I3uA1FL7CME9l5pVIGrxEKr8cti124ehReBmTxyeBw==",
+  "sizeBytes": 19912167,
+  "notes": "Когда пропадает связь с сервером, приложение сразу выясняет причину: пропал интернет у вас, сеть ограничена (белые списки), путь до сервера плохой или сбой на самом сервере — и пишет её на главном экране в строке «Причина». Раз в час в панель уходит сводка качества связи с сервером, обрывы записываются с длительностью."
 }
