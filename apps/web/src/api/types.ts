@@ -342,7 +342,11 @@ export interface ApiClient {
   setSshGuard(id: string, spec: { bruteforce: boolean; allow: string[] }): Promise<{ ok: boolean; panelIp: string | null; server: Server }>;
   /** Вход через промежуточный сервер: поднять перенаправление на viaServerId и проверить цепочку. */
   addRelay(id: string, viaServerId: string, userIds: string[] | null, look?: { name?: string; icon?: string | null }): Promise<{ ok: boolean; server: Server }>;
-  updateRelay(id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null; name?: string; icon?: string | null }): Promise<{ ok: boolean; server: Server }>;
+  updateRelay(id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null; name?: string; icon?: string | null; label?: string }): Promise<{ ok: boolean; server: Server }>;
+  /** Входы-цепочки: прокси, чужие серверы ссылками, подписка — по строке; панель сразу проверяет каждую. */
+  addEntries(id: string, input: AddEntriesInput): Promise<{ ok: boolean; server: Server; added: number; messages: string[] }>;
+  /** Порядок входов (в нём варианты стоят в подписке и пути — в приложении). */
+  orderRelays(id: string, ids: string[]): Promise<{ ok: boolean; server: Server }>;
   removeRelay(id: string, relayId: string): Promise<{ ok: boolean; server: Server; warning: string | null }>;
   checkRelay(id: string, relayId: string): Promise<{ ok: boolean; server: Server }>;
 
@@ -522,3 +526,16 @@ export interface ServerLoad {
 }
 
 export type { Device };
+
+/** Добавить входы-цепочки к серверу (панель 1.8.0). */
+export interface AddEntriesInput {
+  /** Одна или несколько строк: прокси, ссылки vless/trojan/ss/vmess, адрес подписки. */
+  text: string;
+  /** Вид прокси, если строка его не говорит: auto — панель определит сама. */
+  scheme: 'auto' | 'socks5' | 'http' | 'https';
+  /** Название после «через» (только для одной строки). */
+  label?: string;
+  name?: string;
+  icon?: string | null;
+  userIds: string[] | null;
+}

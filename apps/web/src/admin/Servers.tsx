@@ -2,11 +2,11 @@
 
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import type { Server } from '@novpn/shared';
-import { PROTOCOL_LABELS, RELAY_DEFAULT_ICON, cleanRelayName, countryFlagOf, relayRemark } from '@novpn/shared';
+import type { Server, ServerRelay } from '@novpn/shared';
+import { ENTRY_KIND_TITLE, PROTOCOL_LABELS, RELAY_DEFAULT_ICON, RELAY_MAX, cleanRelayName, countryFlagOf, relayKind, relayRemark } from '@novpn/shared';
 import { useApp } from '../store/AppStore';
 import { api } from '../api';
-import type { ServerProxyConfig, EndpointConfigView } from '../api/types';
+import type { AddEntriesInput, ServerProxyConfig, EndpointConfigView } from '../api/types';
 import { copyText, downloadText } from '../lib/clipboard';
 import { Chip, Dot, EmptyState, Field, ScreenHeader, Toggle } from '../components/ui';
 import { serverAgentView, serverEndpointView } from '../lib/status';
@@ -690,6 +690,47 @@ function RelayAudience({ server, value, onChange }: { server: Server; value: str
 
 const RELAY_ICONS = [RELAY_DEFAULT_ICON, '🤖', '🛡️', '🔁', '⚡', '🌐', '🚀', ''];
 
+/** Как вход называется после «через»: имя нашего сервера или своё название входа. */
+function entryViaName(r: ServerRelay, servers: Server[]): string {
+  return relayKind(r) === 'server' ? (servers.find((s) => s.id === r.viaServerId)?.name ?? 'удалённый сервер') : r.label || 'вход';
+}
+
+/** Где вход — без логинов, паролей и ключей: вид и адрес. */
+function entryWhere(r: ServerRelay): string {
+  const k = relayKind(r);
+  if (k === 'server') return `порт ${r.port}`;
+  if (k === 'sub') {
+    const n = r.items?.length ?? 0;
+    const alive = (r.items ?? []).filter((i) => i.ok).length;
+    let host = '';
+    try {
+      host = new URL(r.subUrl ?? '').hostname;
+    } catch {
+      /* адрес не разобрать — без него */
+    }
+    return `${host ? `${host} · ` : ''}${n} ${plural(n, 'сервер', 'сервера', 'серверов')}, отвечают ${alive}`;
+  }
+  const url = r.url ?? '';
+  if (/^vmess:\/\//i.test(url)) return 'vmess';
+  try {
+    const u = new URL(url);
+    const sch = u.protocol.replace(':', '');
+    return `${k === 'proxy' ? sch.toUpperCase() : sch} · ${u.hostname}${u.port ? `:${u.port}` : ''}`;
+  } catch {
+    return ENTRY_KIND_TITLE[k];
+  }
+}
+
+function RelayIconPick({ icon, onIcon }: { icon: string | null; onIcon: (v: string | null) => void }) {
+  return (
+    <div className="chip-row">
+      {RELAY_ICONS.map((e) => (
+        <Chip key={e || 'none'} label={e || 'без значка'} size="sm" active={(icon ?? RELAY_DEFAULT_ICON) === e} onClick={() => onIcon(e === RELAY_DEFAULT_ICON ? null : e)} />
+      ))}
+    </div>
+  );
+}
+
 /* Название и значок варианта + предпросмотр: ровно то, что покажет приложение NoVPN. */
 function RelayLook({
   server, viaName, name, icon, onName, onIcon,
@@ -705,11 +746,7 @@ function RelayLook({
           <input className="input" maxLength={60} placeholder={`${server.name} через ${viaName}`} value={name} onChange={(e) => onName(e.target.value)} />
         </Field>
         <Field label="Значок" hint="Показывает, что это вход в обход. Флаг страны ставится сам.">
-          <div className="chip-row">
-            {RELAY_ICONS.map((e) => (
-              <Chip key={e || 'none'} label={e || 'без значка'} size="sm" active={(icon ?? RELAY_DEFAULT_ICON) === e} onClick={() => onIcon(e === RELAY_DEFAULT_ICON ? null : e)} />
-            ))}
-          </div>
+          <RelayIconPick icon={icon} onIcon={onIcon} />
         </Field>
       </div>
       <div className="body small" style={{ padding: '6px 10px', borderRadius: 8, background: 'var(--surface-2, rgba(127,127,127,.08))' }}>
@@ -721,25 +758,59 @@ function RelayLook({
   );
 }
 
+/* Только значок — когда добавляется сразу несколько входов или подписка: у каждого
+   варианта своё имя (адрес прокси, имя сервера из подписки). */
+function RelayIconLook({ server, icon, onIcon, sample }: { server: Server; icon: string | null; onIcon: (v: string | null) => void; sample: string }) {
+  return (
+    <>
+      <Field label="Значок" hint="Показывает, что это вход в обход. Флаг страны ставится сам.">
+        <RelayIconPick icon={icon} onIcon={onIcon} />
+      </Field>
+      <div className="body small" style={{ padding: '6px 10px', borderRadius: 8, background: 'var(--surface-2, rgba(127,127,127,.08))' }}>
+        В приложении каждый вход — отдельный вариант, например <b>{relayRemark(server, { icon }, sample)}</b>
+        <span className="muted"> — названия можно поменять потом у каждого входа</span>
+      </div>
+    </>
+  );
+}
+
+const ENTRY_PLACEHOLDER = [
+  '185.10.20.30:8000:логин:пароль',
+  'socks5://логин:пароль@185.10.20.30:1080',
+  'vless://…  trojan://…  ss://…',
+  'https://продавец/подписка/…',
+].join('\n');
+
 function RelayPanel({ server }: { server: Server }) {
   const { data, showToast, showConfirm, reload } = useApp();
   const servers = data?.servers ?? [];
   const relays = server.relays ?? [];
-  const used = new Set(relays.map((r) => r.viaServerId));
+  const used = new Set(relays.filter((r) => relayKind(r) === 'server').map((r) => r.viaServerId));
   const candidates = servers.filter((s) => s.id !== server.id && !s.detached && !used.has(s.id));
+  const full = relays.length >= RELAY_MAX;
   // Форма добавления
+  const [mode, setMode] = useState<'entry' | 'server'>('entry');
+  const [text, setText] = useState('');
+  const [scheme, setScheme] = useState<AddEntriesInput['scheme']>('auto');
+  const [label, setLabel] = useState('');
   const [viaId, setViaId] = useState('');
   const [audience, setAudience] = useState<string[] | null>(null);
   const [newName, setNewName] = useState('');
   const [newIcon, setNewIcon] = useState<string | null>(null);
+  const [addMsgs, setAddMsgs] = useState<string[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // Правка существующего входа
   const [editing, setEditing] = useState<string | null>(null);
   const [edAudience, setEdAudience] = useState<string[] | null>(null);
   const [edName, setEdName] = useState('');
   const [edIcon, setEdIcon] = useState<string | null>(null);
+  const [edLabel, setEdLabel] = useState('');
   const nameOf = (id: string) => servers.find((s) => s.id === id)?.name ?? 'удалённый сервер';
   if (server.detached || !server.protocols.includes('xray')) return null;
+
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  const single = lines.length === 1;
+  const singleSub = single && /^https?:\/\/[^\s/]+\/\S/i.test(lines[0]!) && !/^https?:\/\/[^@\s]+@/i.test(lines[0]!);
 
   async function run(key: string, fn: () => Promise<string | null | void>) {
     setBusy(key);
@@ -753,49 +824,116 @@ function RelayPanel({ server }: { server: Server }) {
       setBusy(null);
     }
   }
-  const add = () =>
+  const resetAdd = () => {
+    setViaId('');
+    setText('');
+    setLabel('');
+    setAudience(null);
+    setNewName('');
+    setNewIcon(null);
+  };
+  const addServer = () =>
     run('add', async () => {
       const r = await api.addRelay(server.id, viaId, audience, { name: newName, icon: newIcon });
-      const rel = (r.server.relays ?? []).find((x) => x.viaServerId === viaId);
+      const rel = (r.server.relays ?? []).find((x) => relayKind(x) === 'server' && x.viaServerId === viaId);
       const via = nameOf(viaId);
-      setViaId('');
-      setAudience(null);
-      setNewName('');
-      setNewIcon(null);
+      resetAdd();
       return rel?.ok ? `Готово: вход через «${via}» работает` : `Вход добавлен, но проверка не прошла${rel?.error ? `: ${rel.error}` : ''}`;
+    });
+  const addEntries = () =>
+    run('add', async () => {
+      setAddMsgs(null);
+      const r = await api.addEntries(server.id, {
+        text: lines.join('\n'),
+        scheme,
+        label: single ? label : undefined,
+        name: single && !singleSub ? newName : undefined,
+        icon: newIcon,
+        userIds: audience,
+      });
+      setAddMsgs(r.messages);
+      if (r.added) resetAdd();
+      return r.added ? `Добавлено входов: ${r.added}` : 'Ничего не добавлено — смотрите причины под формой';
+    });
+  const move = (id: string, dir: -1 | 1) =>
+    run(`move:${id}`, async () => {
+      const ids = relays.map((r) => r.id);
+      const i = ids.indexOf(id);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= ids.length) return null;
+      [ids[i], ids[j]] = [ids[j]!, ids[i]!];
+      await api.orderRelays(server.id, ids);
+      return null;
     });
   const offline = server.agent !== 'online' || !server.endpointOk;
 
   return (
     <div className="stack" style={{ gap: 10 }}>
       <div className="body small muted">
-        Если до этого сервера перестали доходить (режут путь до его адреса), люди подключаются к другому нашему серверу, а он
-        пересылает всё сюда. Сайты по-прежнему видят адрес «{server.name}», промежуточный сервер ничего не расшифровывает. В
-        приложении появится отдельный сервер — можно переключиться и обратно.
-        <Info text="Это каскад (multi-hop, relay): на промежуточном сервере отдельный контейнер Xray пересылает TCP на этот сервер. Панели связь с этим сервером не нужна — вход можно добавить, даже когда он «нет связи». Если этот сервер выключен совсем, вход не поможет." />
+        Если до этого сервера перестали доходить (режут путь до его адреса), дайте людям другой вход: через другой наш сервер,
+        купленный прокси, чужой сервер или целую подписку. Сайты по-прежнему видят адрес «{server.name}» — вход только передаёт
+        зашифрованный трафик дальше и ничего не расшифровывает. В приложении каждый вход — отдельный вариант этого сервера, по
+        порядку как здесь.
+        <Info text="Через наш сервер: на нём отдельный контейнер Xray пересылает TCP сюда, видят все приложения. Прокси, чужой сервер и подписка: приложение само сначала подключается ко входу, а через него — к этому серверу (цепочка). Такие входы видят Happ и свежие версии NoVPN; старые версии NoVPN их просто не показывают. Панели связь с этим сервером не нужна — вход можно добавить, даже когда он «нет связи». Если этот сервер выключен совсем, вход не поможет." />
       </div>
       {offline && relays.length === 0 ? (
-        <div className="notice notice-amber small">Сейчас с «{server.name}» нет связи. Если его адрес блокируют, добавьте вход через другой сервер — людям хватит обновить подписку.</div>
+        <div className="notice notice-amber small">Сейчас с «{server.name}» нет связи. Если его адрес блокируют, добавьте вход — людям хватит обновить подписку.</div>
       ) : null}
 
-      {relays.map((r) => {
+      {relays.map((r, idx) => {
+        const kind = relayKind(r);
         const st = r.ok === true ? { t: '✓ работает', c: 'var(--green-fg, #2a9d3c)' } : r.ok === false ? { t: `✗ ${r.error ?? 'не работает'}`, c: 'var(--red-fg, #c0392b)' } : { t: 'ещё не проверялся', c: 'var(--muted-fg, #888)' };
         const who = r.userIds?.length ? `${r.userIds.length} ${plural(r.userIds.length, 'человеку', 'людям', 'людям')}` : 'всем людям сервера';
-        const via = nameOf(r.viaServerId);
+        const via = entryViaName(r, servers);
+        const title = kind === 'sub' ? relayRemark(server, { icon: r.icon }, via) : relayRemark(server, r, via);
+        const isEd = editing === r.id;
         return (
           <div key={r.id} className="card" style={{ padding: '10px 12px' }}>
-            <div className="row-between" style={{ gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
-              <b className="body">{relayRemark(server, r, via)}</b>
-              <span className="small muted mono">через «{via}» · порт {r.port}</span>
+            <div className="row-between" style={{ gap: 8, alignItems: 'flex-start' }}>
+              <div style={{ minWidth: 0 }}>
+                <b className="body">{title}</b>
+                <div className="small muted">
+                  <span className="mono">{kind === 'server' ? `через «${via}»` : ENTRY_KIND_TITLE[kind]}</span> · {entryWhere(r)}
+                </div>
+              </div>
+              {relays.length > 1 ? (
+                <div className="row" style={{ gap: 4, flex: 'none' }}>
+                  <button className="btn btn-outline btn-sm" title="Выше — раньше в списке у людей" aria-label="Выше" disabled={busy !== null || idx === 0} onClick={() => void move(r.id, -1)}>
+                    ↑
+                  </button>
+                  <button className="btn btn-outline btn-sm" title="Ниже" aria-label="Ниже" disabled={busy !== null || idx === relays.length - 1} onClick={() => void move(r.id, 1)}>
+                    ↓
+                  </button>
+                </div>
+              ) : null}
             </div>
-            <div className="body small" style={{ color: st.c, marginTop: 2 }}>
+            <div className="body small" style={{ color: st.c, marginTop: 4 }}>
               {st.t}
+              {r.ok && r.latencyMs ? <span className="muted"> · {r.latencyMs} мс</span> : null}
               {r.checkedAt ? <span className="muted"> · проверено {fmtAt(r.checkedAt)}</span> : null}
             </div>
             {r.checkError ? (
               <div className="small muted" style={{ marginTop: 2 }}>
                 Последняя проверка не состоялась — панель не достучалась до «{via}» по SSH. Это не значит, что вход сломан: статус выше — с прошлой удачной проверки.
               </div>
+            ) : null}
+            {kind === 'sub' ? (
+              <details style={{ marginTop: 4 }}>
+                <summary className="small" style={{ cursor: 'pointer' }}>
+                  Серверы подписки — у людей это отдельные варианты
+                  {r.fetchedAt ? <span className="muted"> · список обновлён {fmtAt(r.fetchedAt)}</span> : null}
+                </summary>
+                {r.fetchError ? <div className="small" style={{ color: 'var(--red-fg)' }}>Последний раз список не забрался: {r.fetchError}. Пока работают прежние серверы.</div> : null}
+                <div className="stack" style={{ gap: 2, marginTop: 4 }}>
+                  {(r.items ?? []).map((it) => (
+                    <div key={it.key} className="small" style={{ color: it.ok === false ? 'var(--red-fg)' : undefined }}>
+                      {it.ok === true ? '✓' : it.ok === false ? '✗' : '·'} {relayRemark(server, { icon: r.icon }, it.name || it.host)}
+                      <span className="muted mono"> · {it.host}:{it.port}</span>
+                      {it.ok === false && it.error ? <span className="muted"> · {it.error}</span> : null}
+                    </div>
+                  ))}
+                </div>
+              </details>
             ) : null}
             <div className="row" style={{ gap: 10, alignItems: 'center', marginTop: 6 }}>
               <Toggle
@@ -805,17 +943,31 @@ function RelayPanel({ server }: { server: Server }) {
               />
               <span className="body small">{r.enabled ? `Показывается: ${who}` : 'Скрыт — людям не выдаётся'}</span>
             </div>
-            {editing === r.id ? (
+            {isEd ? (
               <div className="stack" style={{ gap: 8, marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--border-inner)' }}>
-                <RelayLook server={server} viaName={via} name={edName} icon={edIcon} onName={setEdName} onIcon={setEdIcon} />
+                {kind !== 'server' ? (
+                  <Field label={kind === 'sub' ? 'Как называется подписка (для вас)' : 'Как называется вход'} hint={kind === 'sub' ? 'У людей варианты называются по серверам подписки.' : 'Идёт после «через» в названии по умолчанию.'}>
+                    <input className="input" maxLength={40} value={edLabel} onChange={(e) => setEdLabel(e.target.value)} />
+                  </Field>
+                ) : null}
+                {kind === 'sub' ? (
+                  <RelayIconLook server={server} icon={edIcon} onIcon={setEdIcon} sample={r.items?.[0]?.name || r.items?.[0]?.host || 'сервер подписки'} />
+                ) : (
+                  <RelayLook server={server} viaName={kind === 'server' ? via : cleanRelayName(edLabel) || via} name={edName} icon={edIcon} onName={setEdName} onIcon={setEdIcon} />
+                )}
                 <RelayAudience server={server} value={edAudience} onChange={setEdAudience} />
-                <div className="row" style={{ gap: 8 }}>
+                {edAudience !== null && edAudience.length === 0 ? <span className="small muted">Отметьте хотя бы одного человека</span> : null}
+              </div>
+            ) : null}
+            <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+              {isEd ? (
+                <>
                   <button
                     className="btn btn-primary btn-sm"
                     disabled={busy !== null || (edAudience !== null && edAudience.length === 0)}
                     onClick={() =>
                       void run(r.id, async () => {
-                        await api.updateRelay(server.id, r.id, { userIds: edAudience, name: edName, icon: edIcon });
+                        await api.updateRelay(server.id, r.id, { userIds: edAudience, name: edName, icon: edIcon, ...(kind !== 'server' ? { label: edLabel } : {}) });
                         setEditing(null);
                         return 'Сохранено';
                       })
@@ -826,11 +978,8 @@ function RelayPanel({ server }: { server: Server }) {
                   <button className="btn btn-outline btn-sm" onClick={() => setEditing(null)}>
                     Отмена
                   </button>
-                  {edAudience !== null && edAudience.length === 0 ? <span className="small muted">Отметьте хотя бы одного человека</span> : null}
-                </div>
-              </div>
-            ) : null}
-            <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                </>
+              ) : null}
               <button
                 className="btn btn-secondary btn-sm"
                 disabled={busy !== null}
@@ -838,13 +987,17 @@ function RelayPanel({ server }: { server: Server }) {
                   void run(r.id, async () => {
                     const x = await api.checkRelay(server.id, r.id);
                     const rel = (x.server.relays ?? []).find((y) => y.id === r.id);
-                    return rel?.ok ? 'Цепочка работает' : `Не работает${rel?.error ? `: ${rel.error}` : ''}`;
+                    if (relayKind(r) === 'sub') {
+                      const it = rel?.items ?? [];
+                      return `Отвечают ${it.filter((i) => i.ok).length} из ${it.length}`;
+                    }
+                    return rel?.ok ? `Вход работает${rel.latencyMs ? ` (${rel.latencyMs} мс)` : ''}` : `Не работает${rel?.error ? `: ${rel.error}` : ''}`;
                   })
                 }
               >
                 {busy === r.id ? 'Минутку…' : 'Проверить'}
               </button>
-              {editing !== r.id ? (
+              {!isEd ? (
                 <button
                   className="btn btn-outline btn-sm"
                   disabled={busy !== null}
@@ -852,10 +1005,11 @@ function RelayPanel({ server }: { server: Server }) {
                     setEdAudience(r.userIds?.length ? r.userIds : null);
                     setEdName(r.name ?? '');
                     setEdIcon(r.icon ?? null);
+                    setEdLabel(r.label ?? '');
                     setEditing(r.id);
                   }}
                 >
-                  Название и кому показывать
+                  Изменить
                 </button>
               ) : null}
               <button
@@ -863,10 +1017,17 @@ function RelayPanel({ server }: { server: Server }) {
                 disabled={busy !== null}
                 onClick={() =>
                   showConfirm({
-                    title: `Убрать вход через «${via}»?`,
-                    text: `Вариант «${relayRemark(server, r, via)}» пропадёт из подписок при следующем обновлении, перенаправление на «${via}» снимется. Сам «${server.name}» не меняется.`,
+                    title: kind === 'server' ? `Убрать вход через «${via}»?` : `Убрать вход «${via}»?`,
+                    text:
+                      kind === 'server'
+                        ? `Вариант «${title}» пропадёт из подписок при следующем обновлении, перенаправление на «${via}» снимется. Сам «${server.name}» не меняется.`
+                        : `${kind === 'sub' ? 'Варианты из этой подписки пропадут' : `Вариант «${title}» пропадёт`} из подписок при следующем обновлении. Сам «${server.name}» не меняется.`,
                     confirmLabel: 'Убрать',
-                    onConfirm: () => void run(r.id, async () => (await api.removeRelay(server.id, r.id)).warning ?? 'Вход убран'),
+                    onConfirm: () =>
+                      void run(r.id, async () => {
+                        if (editing === r.id) setEditing(null);
+                        return (await api.removeRelay(server.id, r.id)).warning ?? 'Вход убран';
+                      }),
                   })
                 }
               >
@@ -877,44 +1038,115 @@ function RelayPanel({ server }: { server: Server }) {
         );
       })}
 
-      {candidates.length ? (
-        <div className="card stack" style={{ padding: '10px 12px', gap: 10 }}>
-          <b className="body">{relays.length ? 'Добавить ещё вход' : 'Добавить вход'}</b>
-          <Field label="Через какой сервер">
-            <select className="select" value={viaId} onChange={(e) => setViaId(e.target.value)}>
-              <option value="">— выберите сервер —</option>
-              {candidates.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {[countryFlagOf(s.country), s.flagEmoji, s.name].filter(Boolean).join(' ')}
-                  {s.agent !== 'online' ? ' (нет связи)' : ''}
-                </option>
-              ))}
-            </select>
-          </Field>
-          {viaId ? (
-            <>
-              <RelayLook server={server} viaName={nameOf(viaId)} name={newName} icon={newIcon} onName={setNewName} onIcon={setNewIcon} />
-              <RelayAudience server={server} value={audience} onChange={setAudience} />
-              <div className="body small muted">
-                На «{nameOf(viaId)}» откроется отдельный порт. Трафик таких подключений проходит через него дважды (вход и выход) —
-                учитывайте лимит трафика и процессор у хостера.
-              </div>
-              <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button
-                  className="btn btn-primary btn-sm"
-                  disabled={busy !== null || (audience !== null && audience.length === 0)}
-                  onClick={() => void add()}
+      <div className="card stack" style={{ padding: '10px 12px', gap: 10 }}>
+        <b className="body">{relays.length ? 'Добавить ещё вход' : 'Добавить вход'}</b>
+        {full ? (
+          <div className="body small muted">У сервера уже {RELAY_MAX} входов — это предел. Уберите ненужные, чтобы добавить новые.</div>
+        ) : (
+          <>
+            <div className="chip-row">
+              <Chip label="Прокси, ссылка или подписка" size="sm" active={mode === 'entry'} onClick={() => setMode('entry')} />
+              <Chip label="Через наш сервер" size="sm" active={mode === 'server'} onClick={() => setMode('server')} />
+            </div>
+
+            {mode === 'entry' ? (
+              <>
+                <Field
+                  label="Что добавить — по строке на вход"
+                  hint="Прокси — как дал продавец (адрес:порт:логин:пароль, логин:пароль@адрес:порт, socks5://… или http://…). Чужой сервер — ссылка vless://, trojan://, ss://, vmess://. Подписка — её адрес https://…: каждый сервер из неё станет отдельным вариантом. До 20 строк за раз."
                 >
-                  {busy === 'add' ? 'Настраиваем и проверяем… (до минуты)' : 'Добавить вход'}
-                </button>
-                {audience !== null && audience.length === 0 ? <span className="small muted">Отметьте хотя бы одного человека</span> : null}
+                  <textarea className="input mono" rows={Math.min(8, Math.max(3, lines.length + 1))} placeholder={ENTRY_PLACEHOLDER} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+                </Field>
+                <div className="grid-2">
+                  <Field label="Вид прокси" hint="Авто — панель определит сама. Для ссылок и подписок не важен.">
+                    <select className="select" value={scheme} onChange={(e) => setScheme(e.target.value as AddEntriesInput['scheme'])}>
+                      <option value="auto">Авто</option>
+                      <option value="socks5">SOCKS5</option>
+                      <option value="http">HTTP</option>
+                      <option value="https">HTTPS</option>
+                    </select>
+                  </Field>
+                  {single ? (
+                    <Field label={singleSub ? 'Как называется подписка (для вас)' : 'Как называется вход'} hint={singleSub ? 'Пусто — по адресу подписки.' : 'Пусто — по адресу. Идёт после «через».'}>
+                      <input className="input" maxLength={40} placeholder={singleSub ? 'например: Прокси-шоп' : 'например: Прокси Москва'} value={label} onChange={(e) => setLabel(e.target.value)} />
+                    </Field>
+                  ) : null}
+                </div>
+                {lines.length ? (
+                  single && !singleSub ? (
+                    <RelayLook server={server} viaName={cleanRelayName(label) || 'вход'} name={newName} icon={newIcon} onName={setNewName} onIcon={setNewIcon} />
+                  ) : (
+                    <RelayIconLook server={server} icon={newIcon} onIcon={setNewIcon} sample={singleSub ? 'сервер подписки' : 'адрес прокси'} />
+                  )
+                ) : null}
+                {lines.length ? <RelayAudience server={server} value={audience} onChange={setAudience} /> : null}
+                {lines.length ? (
+                  <div className="body small muted">
+                    Логин и пароль прокси уйдут в подписку каждому, кому показан вход, — берите прокси с логином и паролем: с доступом
+                    «только с моего IP» у людей не заработает. Трафик этих людей пойдёт через прокси — учитывайте его лимит.
+                  </div>
+                ) : null}
+                <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    disabled={busy !== null || !lines.length || lines.length > 20 || (audience !== null && audience.length === 0)}
+                    onClick={() => void addEntries()}
+                  >
+                    {busy === 'add' ? 'Проверяем… (до 20 секунд)' : lines.length > 1 ? `Добавить ${lines.length} и проверить` : 'Добавить и проверить'}
+                  </button>
+                  {lines.length > 20 ? <span className="small" style={{ color: 'var(--red-fg)' }}>За раз — не больше 20 строк</span> : null}
+                  {audience !== null && audience.length === 0 ? <span className="small muted">Отметьте хотя бы одного человека</span> : null}
+                </div>
+                {addMsgs?.length ? (
+                  <div className="stack" style={{ gap: 2, padding: '6px 10px', borderRadius: 8, background: 'var(--surface-2, rgba(127,127,127,.08))' }}>
+                    {addMsgs.map((m, i) => (
+                      <div key={i} className="small">
+                        {m}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            ) : candidates.length ? (
+              <>
+                <Field label="Через какой сервер">
+                  <select className="select" value={viaId} onChange={(e) => setViaId(e.target.value)}>
+                    <option value="">— выберите сервер —</option>
+                    {candidates.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {[countryFlagOf(s.country), s.flagEmoji, s.name].filter(Boolean).join(' ')}
+                        {s.agent !== 'online' ? ' (нет связи)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {viaId ? (
+                  <>
+                    <RelayLook server={server} viaName={nameOf(viaId)} name={newName} icon={newIcon} onName={setNewName} onIcon={setNewIcon} />
+                    <RelayAudience server={server} value={audience} onChange={setAudience} />
+                    <div className="body small muted">
+                      На «{nameOf(viaId)}» откроется отдельный порт. Трафик таких подключений проходит через него дважды (вход и выход) —
+                      учитывайте лимит трафика и процессор у хостера.
+                    </div>
+                    <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <button className="btn btn-primary btn-sm" disabled={busy !== null || (audience !== null && audience.length === 0)} onClick={() => void addServer()}>
+                        {busy === 'add' ? 'Настраиваем и проверяем… (до минуты)' : 'Добавить вход'}
+                      </button>
+                      {audience !== null && audience.length === 0 ? <span className="small muted">Отметьте хотя бы одного человека</span> : null}
+                    </div>
+                  </>
+                ) : null}
+              </>
+            ) : (
+              <div className="body small muted">
+                {servers.filter((s) => s.id !== server.id && !s.detached).length
+                  ? 'Все наши серверы уже служат входами для этого. Можно добавить прокси, ссылку или подписку.'
+                  : 'Нужен ещё хотя бы один подключённый сервер. Можно добавить прокси, ссылку или подписку.'}
               </div>
-            </>
-          ) : null}
-        </div>
-      ) : relays.length === 0 ? (
-        <div className="body small muted">Нужен ещё хотя бы один подключённый сервер.</div>
-      ) : null}
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -1448,7 +1680,7 @@ function ServerEditForm({ server, onClose, initialTab = 'main' }: { server: Serv
 
       {/* Обход блокировок: что делать, когда сервер начинают резать. */}
       <div style={pane('bypass')}>
-        {sectionHead('Вход через другой сервер', 'Адрес этого сервера режут — люди заходят через другой наш сервер, а сайты видят этот.')}
+        {sectionHead('Входы в обход', 'Адрес этого сервера режут — люди заходят через другой наш сервер, прокси, чужой сервер или подписку, а сайты видят этот.')}
         <RelayPanel server={server} />
         <div style={{ borderTop: '1px solid var(--border-inner)' }} />
       <MaskPanel server={server} />
@@ -1762,9 +1994,9 @@ export function Servers() {
                 {/* Нет связи — подсказать выход: вход через другой сервер (адрес режут, а сервер жив). */}
                 {!s.detached && s.protocols.includes('xray') && (s.agent !== 'online' || !s.endpointOk) && !(s.relays ?? []).some((r) => r.enabled) ? (
                   <div className="notice notice-amber small row-between" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span>Нет связи с «{s.name}». Если режут его адрес, люди могут заходить через другой наш сервер — адрес для сайтов останется тот же.</span>
+                    <span>Нет связи с «{s.name}». Если режут его адрес, дайте людям другой вход — через другой наш сервер или прокси, адрес для сайтов останется тот же.</span>
                     <button className="btn btn-secondary btn-sm" onClick={() => openEdit(s.id, 'bypass')}>
-                      Вход через другой сервер
+                      Добавить вход
                     </button>
                   </div>
                 ) : null}
@@ -1773,9 +2005,9 @@ export function Servers() {
                 {(s.relays ?? []).length ? (
                   <div className="row-between" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
                     <span className="small">
-                      <span className="muted">Вход через: </span>
+                      <span className="muted">Входы: </span>
                       {(s.relays ?? []).map((r, k) => {
-                        const via = servers.find((x) => x.id === r.viaServerId)?.name ?? 'удалённый сервер';
+                        const via = entryViaName(r, servers);
                         const mark = !r.enabled ? ' (скрыт)' : r.ok === true ? ' ✓' : r.ok === false ? ' ✗' : '';
                         return (
                           <span key={r.id} style={{ color: r.enabled && r.ok === false ? 'var(--red-fg)' : undefined }}>

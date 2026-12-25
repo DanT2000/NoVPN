@@ -8,6 +8,8 @@
 //  - берут всё до первого « · » (дальше — приписка профиля «Умная маршрутизация»).
 // Поэтому своё название чистим тем же правилом и без «·».
 
+import type { RelayKind, ServerRelay } from './types.js';
+
 /** Значок обхода по умолчанию — видно, что это не прямой вход. */
 export const RELAY_DEFAULT_ICON = '🔀';
 export const RELAY_NAME_MAX = 40;
@@ -51,3 +53,38 @@ export function relayRemark(
   const head = countryFlagOf(exit.country) + icon;
   return head ? `${head} ${title}` : title;
 }
+
+// ── входы всех видов (панель 1.8.0) ──
+
+
+/** Вид входа; записи до 1.8.0 — через наш сервер. */
+export const relayKind = (r: Pick<ServerRelay, 'kind'>): RelayKind => r.kind ?? 'server';
+
+/** Сколько входов у одного сервера и серверов в одной подписке-входе. Каждый вход —
+ *  вариант в подписке у каждого человека, так что больше не нужно. */
+export const RELAY_MAX = 30;
+export const RELAY_SUB_MAX = 20;
+
+/** Вид входа словами (подпись в админке). */
+export const ENTRY_KIND_TITLE: Record<RelayKind, string> = {
+  server: 'через наш сервер',
+  proxy: 'прокси',
+  link: 'чужой сервер',
+  sub: 'подписка',
+};
+
+/** Ключ сервера подписки-входа: от ссылки без имени (#…). Короткий и устойчивый, пока
+ *  у продавца не поменялись адрес или ключ. */
+export function relayItemKey(url: string): string {
+  const base = url.split('#')[0]!.trim();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < base.length; i++) {
+    h ^= base.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
+/** Вариант входа в подписке: `входId` или `входId.ключСервера` (у подписки-входа). Идёт в
+ *  serverId варианта («выход~вариант») и в `?via=`. */
+export const relayVariantId = (relayId: string, itemKey?: string | null): string => (itemKey ? `${relayId}.${itemKey}` : relayId);

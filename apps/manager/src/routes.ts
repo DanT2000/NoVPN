@@ -13,8 +13,8 @@ import type {
   User,
 } from '@novpn/shared';
 import type { AdmitVerdict } from './lib/devices.js';
-import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, parseGroupRuleKeys, pickGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf } from '@novpn/shared';
-import type { ProxyFallback, GroupRules, GroupApplyPreview, Server, ServerRelay } from '@novpn/shared';
+import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, parseGroupRuleKeys, pickGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf, entryOutbound, entryProxyUrl, entryDefaultLabel, parseEntryLines, relayKind, RELAY_MAX, ENTRY_KIND_TITLE } from '@novpn/shared';
+import type { ProxyFallback, GroupRules, GroupApplyPreview, Server, ServerRelay, EntryProxyScheme } from '@novpn/shared';
 import { config } from './config.js';
 import { requireAdmin, requireUserOrAdmin } from './middleware/auth.js';
 import { sshHasSshAccess, sshCreateXray, sshCreateAwg, sshRevokeXray, sshRevokeAwg, sshRevokeProxyUser, sshInstallProxies, sshInstallServer, sshUninstallServer, sshResyncDevices, sshProbe, sshReadAwgParams, genAwgParams, sshSetXraySni, sshPickPort, sshSetPortAlias, pickAwgParams, sshIsPortFree, sshHardenToKey, generateSshKey, sshInstallSpeedtest, sshApplySpeedtestAllow, sshRemoveSpeedtest, sshPeerIp, sshSelfSpeedtest, isAllowEntry, REALITY_SNI } from './services/sshServer.js';
@@ -37,7 +37,8 @@ import { isDefaultAdminPassword, setAdminPassword, verifyAdminPassword } from '.
 import * as repo from './repo.js';
 import * as backupRepo from './backupRepo.js';
 import { refreshBackup } from './services/backupSync.js';
-import { relaySpecsOf, checkRelayAndSave } from './services/relays.js';
+import { relaySpecsOf, checkRelayAndSave, relayCheckSni } from './services/relays.js';
+import { fetchSubItems, probeItems, probeLink, probeProxy } from './services/entries.js';
 import { checkMirror } from './services/routingSync.js';
 import * as autoroute from './services/autoroute.js';
 import { renderGuidePage } from './services/guides.js';
@@ -279,7 +280,9 @@ router.get('/sub/:token', safeAsync(async (req, res) => {
   // Одна подписка = ОДИН Xray-конфиг на сервер (дедуп на чтении — см. repo). Варианты
   // «через промежуточный сервер» — после обычных: позиции прежних профилей не сдвигаются.
   const baseEntries = overQuota ? [] : repo.subscriptionXrayEntries(u.id);
-  const links = [...baseEntries.map((e) => e.link), ...repo.subscriptionRelayEntries(u.id, baseEntries).map((e) => e.link)];
+  // Цепочки (вход-прокси, чужой сервер) ссылкой не выразить — в списке ссылок только входы
+  // через наш сервер.
+  const links = [...baseEntries.map((e) => e.link), ...repo.subscriptionRelayEntries(u.id, baseEntries, false).map((e) => e.link)];
 
   // Один адрес — два ответа. Браузер просит text/html: показываем страницу с
   // приложениями и инструкцией. VPN-приложение просит что угодно другое:
@@ -438,6 +441,19 @@ function clientOf(req: { headers: Record<string, unknown> }): { platform: 'andro
   return { platform: 'other', version: null };
 }
 
+/** С каких версий наши приложения умеют вход-цепочку (прокси/чужой сервер перед нашим). */
+export const CHAIN_MIN_VERSION = { windows: '0.3.55', android: '0.2.18' } as const;
+
+/** Умеет ли клиент вход-цепочку «прокси/чужой сервер → наш сервер». Happ и прочие
+ *  Xray-клиенты — да (sockopt.dialerProxy). Старое приложение NoVPN взяло бы из конфига
+ *  только наш сервер и подключалось бы напрямую под именем «через прокси» — таким
+ *  варианты-цепочки не отдаём (входы через наш сервер — отдаём: там ссылка своя). */
+export function chainCapable(req: { headers: Record<string, unknown> }): boolean {
+  const c = clientOf(req);
+  if (c.platform === 'windows' || c.platform === 'android') return !!c.version && cmpVersion(c.version, CHAIN_MIN_VERSION[c.platform]) >= 0;
+  return String(req.headers['user-agent'] ?? '').trim() !== OWN_APP_UA;
+}
+
 /** Объявления для этого клиента: «всем» — любому; платформе — только ей (и, если задано,
  *  версиям ниже указанной; версия неизвестна — не показываем: старое приложение окно
  *  всё равно не нарисует). */
@@ -560,8 +576,28 @@ function happRoutingLink(origin: string, lanSubnets: string[] = []): string {
   return `happ://routing/onadd/${Buffer.from(JSON.stringify(profile), 'utf8').toString('base64')}`;
 }
 
-/** serverId варианта «через промежуточный» в подписке и meta.json. */
+/** serverId варианта «через вход» в подписке и meta.json. */
 const relayServerId = (exitId: string, relayId: string): string => `${exitId}~${relayId}`;
+
+/** Вариант входа для сборки конфига. */
+interface SubVia {
+  /** Вариант (id входа или «id.ключ»). */
+  relayId: string;
+  /** Куда подключается устройство: промежуточный сервер или (у цепочки) сам выход. */
+  host: string;
+  remark: string;
+  kind: string;
+  label: string;
+  entryUrl: string | null;
+}
+const subVia = (r: repo.RelayEntry, exitHost: string): SubVia => ({
+  relayId: r.variantId,
+  host: r.via ? r.via.host : exitHost,
+  remark: r.remark,
+  kind: r.relay.kind ?? 'server',
+  label: r.label,
+  entryUrl: r.entryUrl,
+});
 
 function buildUserXrayFull(
   u: NonNullable<ReturnType<typeof repo.getUser>>,
@@ -570,8 +606,9 @@ function buildUserXrayFull(
   overQuota: boolean,
   profile: 'smart' | 'full' = 'smart',
   useGeoDat = false,
-  /** Вход через промежуточный сервер: ссылки уже указывают на него (repo.relayXrayLink). */
-  via?: { relayId: string; host: string; remark: string },
+  /** Вход: через наш сервер ссылки уже указывают на промежуточный (repo.relayXrayLink);
+   *  у цепочки (прокси, чужой сервер) — `entryUrl`, основной канал набирается через него. */
+  via?: SubVia,
 ): string | null {
   if (links.length === 0) return null;
   // Значок сервера И флаг страны показываем ВМЕСТЕ, но ФЛАГ СТРАНЫ — ПЕРВЫМ: Happ рисует
@@ -641,12 +678,16 @@ function buildUserXrayFull(
   // группируют умный/полный профили по serverId, и вариант «через …» не должен
   // смешаться с прямым входом того же сервера.
   const sid = srv ? (via ? relayServerId(srv.id, via.relayId) : srv.id) : null;
-  const novpn = {
+  const entry = via?.entryUrl ? entryOutbound(via.entryUrl) : null;
+  if (via?.entryUrl && !entry) return null; // вход не разобрать — без него вариант шёл бы напрямую
+  const novpn: Record<string, unknown> = {
     profileId: sid ? (profile === 'full' ? `${sid}:full` : sid) : null,
     serverId: sid,
     host: via?.host ?? srv?.host ?? null,
     mode: profile,
   };
+  // Приложениям NoVPN — вход как есть: у них свой разбор прокси и ссылок (как «Входы»).
+  if (via?.entryUrl) novpn.via = { kind: via.kind, url: via.entryUrl, label: via.label };
   return (
     buildWhitelistXrayConfig(links, repo.brandName(), proxies, title, domains, cfg.lanAccess, disableWhitelist, {
       direction: cfg.smartDirection,
@@ -654,6 +695,7 @@ function buildUserXrayFull(
       directRoutes,
       fakeDns: cfg.fakeDns,
       novpn,
+      entry,
       // Подписывается УМНЫЙ профиль: в приложении рядом два одинаковых имени, и человеку
       // нужно понимать, что первое — «умное». Полный VPN остаётся просто именем сервера.
       remarkSuffix: profile === 'smart' ? ' · Умная маршрутизация' : '',
@@ -725,11 +767,11 @@ router.get('/sub/:token/full', safeAsync(async (req, res) => {
       if (json) parts.push(json);
     }
   }
-  // Входы через промежуточный сервер — ПОСЛЕ всех обычных, в том же порядке, что meta.json.
-  for (const r of repo.subscriptionRelayEntries(u.id, entries)) {
+  // Входы — ПОСЛЕ всех обычных, в том же порядке, что meta.json.
+  for (const r of repo.subscriptionRelayEntries(u.id, entries, chainCapable(req as never))) {
     const srv = repo.getServer(r.serverId);
     if (!srv) continue;
-    const via = { relayId: r.relay.id, host: r.via.host, remark: r.remark };
+    const via = subVia(r, srv.host);
     for (const profile of profilesFor(u, srv, thirdParty)) {
       const json = buildUserXrayFull(u, [r.link], srv, overQuota, profile, geoDat, via);
       if (json) parts.push(json);
@@ -792,7 +834,7 @@ router.get('/sub/:token/meta.json', safeAsync(async (req, res) => {
   // сервер — те же профили со своим serverId, адресом промежуточного и «через …».
   const pushProfiles = (
     srv: NonNullable<ReturnType<typeof repo.getServer>>,
-    via?: { relay: ServerRelay; server: NonNullable<ReturnType<typeof repo.getServer>>; remark: string },
+    via?: repo.RelayEntry,
   ) => {
     const cfg = repo.getEndpointConfig(srv.host);
     // Значок и флаг — ровно как в remarks конфига (флаг страны первым, значок вторым).
@@ -800,16 +842,17 @@ router.get('/sub/:token/meta.json', safeAsync(async (req, res) => {
     const cflag = (srv.country || '').trim().match(/^(\p{Regional_Indicator}{2})/u)?.[1] ?? '';
     const icon = cflag && emoji && cflag !== emoji ? cflag + emoji : cflag || emoji;
     const baseRemark = via ? via.remark : [icon, srv.name].filter(Boolean).join(' ');
-    const sid = via ? relayServerId(srv.id, via.relay.id) : srv.id;
+    const sid = via ? relayServerId(srv.id, via.variantId) : srv.id;
     // Вход через промежуточный жив, если жив промежуточный и цепочка не провалила проверку.
     // Связь панели с самим выходом не в счёт: её режут так же, как людям.
-    const online = via ? via.server.agent === 'online' && via.relay.ok !== false : srv.agent === 'online' && srv.endpointOk;
+    // Вход-цепочка — по последней проверке самого входа.
+    const online = via ? (via.via ? via.via.agent === 'online' : true) && via.ok !== false : srv.agent === 'online' && srv.endpointOk;
     for (const mode of profilesFor(u, srv)) {
-      const q = [via ? `via=${encodeURIComponent(via.relay.id)}` : '', mode === 'full' ? 'profile=full' : ''].filter(Boolean).join('&');
+      const q = [via ? `via=${encodeURIComponent(via.variantId)}` : '', mode === 'full' ? 'profile=full' : ''].filter(Boolean).join('&');
       profiles.push({
         profileId: mode === 'full' ? `${sid}:full` : sid,
         serverId: sid,
-        host: via ? via.server.host : srv.host,
+        host: via?.via ? via.via.host : srv.host,
         remark: mode === 'smart' ? `${baseRemark} · Умная маршрутизация` : baseRemark,
         // Умный профиль — рекомендуемый; полный — по явному желанию человека.
         recommended: mode === 'smart',
@@ -844,10 +887,10 @@ router.get('/sub/:token/meta.json', safeAsync(async (req, res) => {
     kept.push(e);
     pushProfiles(srv);
   }
-  // Входы через промежуточный сервер — после всех обычных, 1:1 с /full.
-  for (const r of repo.subscriptionRelayEntries(u.id, kept)) {
+  // Входы — после всех обычных, 1:1 с /full (тот же выбор цепочек по клиенту).
+  for (const r of repo.subscriptionRelayEntries(u.id, kept, chainCapable(req as never))) {
     const srv = repo.getServer(r.serverId);
-    if (srv) pushProfiles(srv, { relay: r.relay, server: r.via, remark: r.remark });
+    if (srv) pushProfiles(srv, r);
   }
   res.setHeader('Cache-Control', 'no-store');
   res.json({
@@ -1078,13 +1121,15 @@ router.get('/sub/:token/server/:id/full', (req, res) => {
   if (!srv || srv.detached || !srv.protocols.includes('xray')) return res.status(404).send('');
   const overQuota = u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb;
   let links = overQuota ? [] : repo.subscriptionXrayLinks(u.id, serverId);
-  // ?via=<id> — тот же сервер, но вход через промежуточный (если он этому человеку показан).
+  // ?via=<вариант> — тот же сервер, но через вход (если он этому человеку показан).
   const viaId = String(req.query.via ?? '');
-  let via: { relayId: string; host: string; remark: string } | undefined;
+  let via: SubVia | undefined;
   if (viaId) {
-    const r = repo.subscriptionRelayEntries(u.id, repo.subscriptionXrayEntries(u.id, serverId)).find((x) => x.relay.id === viaId);
+    const r = repo
+      .subscriptionRelayEntries(u.id, repo.subscriptionXrayEntries(u.id, serverId), chainCapable(req as never))
+      .find((x) => x.variantId === viaId);
     if (!r) return res.status(404).send('');
-    via = { relayId: r.relay.id, host: r.via.host, remark: r.remark };
+    via = subVia(r, srv.host);
     links = overQuota ? [] : [r.link];
   }
   // ?profile=full — отдельный импорт профиля «Полный VPN» (только если он положен).
@@ -2706,9 +2751,9 @@ router.put('/api/admin/servers/:id/relays/:rid', requireAdmin, (req, res) => {
     ...('name' in b ? { name: look.name ?? null } : {}),
     ...('icon' in b ? { icon: look.icon ?? null } : {}),
   };
+  if ('label' in b && relayKind(relay) !== 'server') next.label = cleanRelayName(typeof b.label === 'string' ? b.label : '') || relay.label || null;
   const server = repo.setServerRelays(exit.id, (exit.relays ?? []).map((r) => (r.id === relay.id ? next : r)));
-  const via = repo.getServer(relay.viaServerId);
-  repo.addLog(`Вход в «${exit.name}» через «${via?.name ?? relay.viaServerId}»: ${next.enabled ? 'показывается' : 'скрыт'}${next.userIds?.length ? ` (людей: ${next.userIds.length})` : ''}`);
+  repo.addLog(`Вход в «${exit.name}» ${relayTitle(next)}: ${next.enabled ? 'показывается' : 'скрыт'}${next.userIds?.length ? ` (людей: ${next.userIds.length})` : ''}`);
   res.json({ ok: true, server });
 });
 
@@ -2718,7 +2763,7 @@ router.delete('/api/admin/servers/:id/relays/:rid', requireAdmin, async (req, re
   const relay = (exit.relays ?? []).find((r) => r.id === req.params.rid);
   if (!relay) return res.status(404).json(err('not_found', 'Такого входа нет.'));
   const server = repo.setServerRelays(exit.id, (exit.relays ?? []).filter((r) => r.id !== relay.id));
-  const via = repo.getServer(relay.viaServerId);
+  const via = relayKind(relay) === 'server' ? repo.getServer(relay.viaServerId) : null;
   let warning: string | null = null;
   if (via && !via.detached) {
     try {
@@ -2727,15 +2772,115 @@ router.delete('/api/admin/servers/:id/relays/:rid', requireAdmin, async (req, re
       warning = `Из подписок убран, но на «${via.name}» перенаправление осталось: ${e instanceof Error ? e.message : String(e)}`;
     }
   }
-  repo.addLog(`Убран вход в «${exit.name}» через «${via?.name ?? relay.viaServerId}»`);
+  repo.addLog(`Убран вход в «${exit.name}» ${relayTitle(relay)}`);
   res.json({ ok: true, server, warning });
+});
+
+/** Подпись входа в журнале и сообщениях: «через Франция 1» или «прокси «1.2.3.4»». */
+function relayTitle(r: ServerRelay): string {
+  if (relayKind(r) === 'server') return `через «${repo.getServer(r.viaServerId)?.name ?? 'удалённый сервер'}»`;
+  return `${ENTRY_KIND_TITLE[relayKind(r)]} «${r.label || r.name || 'вход'}»`;
+}
+
+// Входы-цепочки (1.8.0): прокси, чужой сервер ссылкой, подписка. Одна или несколько строк
+// за раз; каждую панель сразу проверяет. Прокси без указанного вида — пробуем SOCKS5 и
+// HTTP; не ответил ни так, ни так — не добавляем (иначе неизвестно, что отдавать людям).
+router.post('/api/admin/servers/:id/entries', requireAdmin, async (req, res) => {
+  const exit = repo.getServer(req.params.id!);
+  if (!exit) return res.status(404).json(err('not_found', 'Сервер не найден.'));
+  if (exit.detached || !exit.protocols.includes('xray')) return res.status(400).json(err('validation', 'Входы — только для подключённого сервера с Xray.'));
+  const b = req.body ?? {};
+  const lines = parseEntryLines(String(b.text ?? ''));
+  if (!lines.length) return res.status(400).json(err('validation', 'Вставьте прокси, ссылку на сервер или адрес подписки.'));
+  if (lines.length > 20) return res.status(400).json(err('validation', 'За раз — не больше 20 строк.'));
+  const look = relayLook(b);
+  if (!look) return res.status(400).json(err('validation', 'Значок — только эмодзи (например 🔀), до 8 символов.'));
+  const schemeIn = String(b.scheme ?? 'auto');
+  const forced: EntryProxyScheme | null = schemeIn === 'socks5' || schemeIn === 'http' || schemeIn === 'https' ? schemeIn : null;
+  const single = lines.length === 1;
+  const userIds = normalizeRelayUsers(b.userIds);
+  const label0 = single ? cleanRelayName(typeof b.label === 'string' ? b.label : '') : '';
+  const target = { host: exit.host, port: exit.ports?.xray ?? repo.DEFAULT_PORTS.xray };
+  const sni = relayCheckSni(exit);
+  const existing = new Set((exit.relays ?? []).flatMap((r) => [r.url, r.subUrl].filter((x): x is string => !!x)));
+  const at = new Date().toISOString();
+  type LineResult = { label: string; ok: boolean; message: string; relay?: ServerRelay };
+  const results: LineResult[] = await Promise.all(
+    lines.map(async ({ parsed }, i): Promise<LineResult> => {
+      const n = `Строка ${i + 1}`;
+      if ('error' in parsed) return { label: n, ok: false, message: `${n}: ${parsed.error}` };
+      const label = label0 || cleanRelayName(entryDefaultLabel(parsed)) || 'вход';
+      const base: ServerRelay = {
+        id: `r_${crypto.randomBytes(4).toString('hex')}`,
+        kind: parsed.kind,
+        viaServerId: '',
+        port: 0,
+        enabled: true,
+        userIds,
+        name: single ? (look.name ?? null) : null,
+        icon: look.icon ?? null,
+        label,
+        createdAt: at,
+        checkedAt: at,
+        checkError: null,
+      };
+      if (parsed.kind === 'proxy') {
+        const p = { ...parsed.proxy, scheme: forced ?? parsed.proxy.scheme };
+        const r = await probeProxy(p, target, sni);
+        if (!r.scheme)
+          return { label, ok: false, message: `«${label}»: не удалось определить вид прокси — ${r.error ?? 'нет ответа'}. Выберите вид (SOCKS5 или HTTP) и добавьте снова.` };
+        const url = entryProxyUrl(p, r.scheme);
+        if (existing.has(url)) return { label, ok: false, message: `«${label}»: такой вход уже есть` };
+        return { label, ok: r.ok, message: r.ok ? `«${label}»: работает (${r.ms} мс)` : `«${label}»: добавлен, но проверка не прошла — ${r.error}`, relay: { ...base, url, ok: r.ok, error: r.error, latencyMs: r.ms } };
+      }
+      if (parsed.kind === 'link') {
+        if (existing.has(parsed.url)) return { label, ok: false, message: `«${label}»: такой вход уже есть` };
+        const r = await probeLink(parsed.url);
+        return { label, ok: r.ok, message: r.ok ? `«${label}»: сервер входа отвечает` : `«${label}»: добавлен, но ${r.error}`, relay: { ...base, url: parsed.url, ok: r.ok, error: r.error, latencyMs: r.ms } };
+      }
+      if (existing.has(parsed.url)) return { label, ok: false, message: `«${label}»: эта подписка уже добавлена` };
+      const f = await fetchSubItems(parsed.url);
+      if (!f.items.length) return { label, ok: false, message: `«${label}»: ${f.error ?? 'в подписке нет серверов'}` };
+      const items = await probeItems(f.items);
+      const alive = items.filter((it) => it.ok).length;
+      return {
+        label,
+        ok: alive > 0,
+        message: `«${label}»: серверов ${items.length}${f.total > items.length ? ` из ${f.total}` : ''}, отвечают ${alive}`,
+        relay: { ...base, subUrl: parsed.url, items, fetchedAt: at, fetchError: null, ok: alive > 0, error: alive ? null : (items[0]?.error ?? 'ни один сервер не отвечает') },
+      };
+    }),
+  );
+  const fresh = repo.getServer(exit.id);
+  if (!fresh) return res.status(404).json(err('not_found', 'Сервер не найден.'));
+  const room = Math.max(0, RELAY_MAX - (fresh.relays ?? []).length);
+  const toAdd = results.filter((r) => r.relay).slice(0, room).map((r) => r.relay!);
+  const dropped = results.filter((r) => r.relay).length - toAdd.length;
+  const server = toAdd.length ? repo.setServerRelays(fresh.id, [...(fresh.relays ?? []), ...toAdd]) : fresh;
+  for (const r of toAdd) repo.addLog(`Вход в «${exit.name}»: ${relayTitle(r)}${r.userIds?.length ? ` (людей: ${r.userIds.length})` : ''}`);
+  const messages = results.map((r) => r.message);
+  if (dropped > 0) messages.push(`Не добавлено ${dropped}: у сервера уже ${RELAY_MAX} входов — это предел.`);
+  res.json({ ok: true, server, added: toAdd.length, messages });
+});
+
+/** Порядок входов: в нём варианты стоят в подписке и пути — в приложении. */
+router.put('/api/admin/servers/:id/relays-order', requireAdmin, (req, res) => {
+  const exit = repo.getServer(req.params.id!);
+  if (!exit) return res.status(404).json(err('not_found', 'Сервер не найден.'));
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map((x: unknown) => String(x)) : null;
+  const cur = exit.relays ?? [];
+  if (!ids || ids.length !== cur.length || new Set(ids).size !== ids.length || !cur.every((r) => ids.includes(r.id)))
+    return res.status(400).json(err('validation', 'Список входов изменился — обновите страницу.'));
+  const byId = new Map(cur.map((r) => [r.id, r]));
+  const server = repo.setServerRelays(exit.id, ids.map((id: string) => byId.get(id)!));
+  res.json({ ok: true, server });
 });
 
 router.post('/api/admin/servers/:id/relays/:rid/check', requireAdmin, async (req, res) => {
   const exit = repo.getServer(req.params.id!);
   if (!exit) return res.status(404).json(err('not_found', 'Сервер не найден.'));
   if (!(exit.relays ?? []).some((r) => r.id === req.params.rid)) return res.status(404).json(err('not_found', 'Такого входа нет.'));
-  const server = await checkRelayAndSave(exit, req.params.rid!);
+  const server = await checkRelayAndSave(exit, req.params.rid!, { refetch: true });
   res.json({ ok: true, server });
 });
 

@@ -36,7 +36,7 @@ import type {
   GroupRules,
   UserGroup,
 } from '@novpn/shared';
-import { relayRemark } from '@novpn/shared';
+import { relayKind, relayRemark, relayVariantId } from '@novpn/shared';
 import { config } from './config.js';
 import { db, getSetting, setSetting } from './db.js';
 import { analyzeShape } from './lib/routingJson.js';
@@ -2572,19 +2572,43 @@ export function dropRelaysVia(viaId: string): void {
 
 export interface ActiveRelay {
   relay: ServerRelay;
-  via: Server;
+  /** Вход через наш сервер: промежуточный сервер. У других видов — null. */
+  via: Server | null;
+  /** Вариант в подписке: id входа или «id.ключ» у сервера подписки-входа. */
+  variantId: string;
+  /** Как вход называется после «через». */
+  label: string;
+  /** Прокси, чужой сервер, сервер подписки: адрес входа (канонический прокси или ссылка). */
+  entryUrl: string | null;
+  /** Жив по последней проверке (null — не проверялся). */
+  ok: boolean | null;
 }
-/** Входы через промежуточный сервер, которые показываем человеку для сервера-выхода:
- *  включённые, промежуточный сервер жив в панели, человек в списке (или список пуст). */
-export function activeRelaysFor(exit: Server, userId: string): ActiveRelay[] {
+/** Входы, которые показываем человеку для сервера-выхода: включённые, человек в списке
+ *  (или список пуст); через наш сервер — промежуточный жив в панели. `chains` — клиент
+ *  умеет цепочку «вход → наш сервер» (прокси, чужой сервер, подписка); иначе только
+ *  входы через наш сервер — их ссылка и так ведёт на промежуточный. */
+export function activeRelaysFor(exit: Server, userId: string, chains = false): ActiveRelay[] {
   if (exit.detached) return [];
   const out: ActiveRelay[] = [];
   for (const relay of exit.relays ?? []) {
     if (!relay.enabled) continue;
     if (relay.userIds && relay.userIds.length > 0 && !relay.userIds.includes(userId)) continue;
-    const via = getServer(relay.viaServerId);
-    if (!via || via.detached || via.id === exit.id) continue;
-    out.push({ relay, via });
+    const kind = relayKind(relay);
+    if (kind === 'server') {
+      const via = getServer(relay.viaServerId);
+      if (!via || via.detached || via.id === exit.id) continue;
+      out.push({ relay, via, variantId: relay.id, label: via.name, entryUrl: null, ok: relay.ok ?? null });
+      continue;
+    }
+    if (!chains) continue;
+    if (kind === 'sub') {
+      for (const it of relay.items ?? []) {
+        out.push({ relay, via: null, variantId: relayVariantId(relay.id, it.key), label: it.name || it.host, entryUrl: it.url, ok: it.ok ?? null });
+      }
+      continue;
+    }
+    if (!relay.url) continue;
+    out.push({ relay, via: null, variantId: relay.id, label: relay.label || 'вход', entryUrl: relay.url, ok: relay.ok ?? null });
   }
   return out;
 }
@@ -2593,32 +2617,37 @@ export function activeRelaysFor(exit: Server, userId: string): ActiveRelay[] {
  *  промежуточного, всё остальное (uuid, ключи Reality, маска) — выхода. Имя — как в
  *  приложении NoVPN (relayRemark): флаг, значок обхода, своё название или «X через Y». */
 export function relayXrayLink(link: string, via: Server, port: number, remark: string): string {
-  const patched = patchXrayLinkEndpoint(link, via.host, port);
-  const i = patched.indexOf('#');
-  const base = i >= 0 ? patched.slice(0, i) : patched;
+  return renameLink(patchXrayLinkEndpoint(link, via.host, port), remark);
+}
+
+/** Та же ссылка под другим именем (#…). */
+export function renameLink(link: string, remark: string): string {
+  const i = link.indexOf('#');
+  const base = i >= 0 ? link.slice(0, i) : link;
   return `${base}#${encodeURIComponent(remark)}`;
 }
 
-export interface RelayEntry {
+export interface RelayEntry extends ActiveRelay {
   serverId: string;
+  /** Ссылка варианта: через наш сервер — на промежуточный; у цепочек — ссылка выхода
+   *  (вход прописывается в конфиге отдельно, в ссылку его не уложить). */
   link: string;
-  relay: ServerRelay;
-  via: Server;
   /** Имя варианта у человека (без приписки профиля). */
   remark: string;
 }
-/** Варианты «через промежуточный» к уже выбранным конфигам подписки, в том же порядке
- *  серверов. Отдельным списком: подписка кладёт их ПОСЛЕ обычных, чтобы позиции
- *  прежних профилей в чужих приложениях не сдвигались. Доступность самого выхода с
- *  панели не важна: панель может не доставать до него ровно так же, как люди. */
-export function subscriptionRelayEntries(userId: string, base: Array<{ serverId: string; link: string }>): RelayEntry[] {
+/** Варианты входов к уже выбранным конфигам подписки, в том же порядке серверов и в
+ *  порядке входов у сервера. Отдельным списком: подписка кладёт их ПОСЛЕ обычных, чтобы
+ *  позиции прежних профилей в чужих приложениях не сдвигались. Доступность самого выхода
+ *  с панели не важна: панель может не доставать до него ровно так же, как люди. */
+export function subscriptionRelayEntries(userId: string, base: Array<{ serverId: string; link: string }>, chains: boolean): RelayEntry[] {
   const out: RelayEntry[] = [];
   for (const e of base) {
     const exit = getServer(e.serverId);
     if (!exit) continue;
-    for (const { relay, via } of activeRelaysFor(exit, userId)) {
-      const remark = relayRemark(exit, relay, via.name);
-      out.push({ serverId: e.serverId, link: relayXrayLink(e.link, via, relay.port, remark), relay, via, remark });
+    for (const a of activeRelaysFor(exit, userId, chains)) {
+      const remark = relayRemark(exit, a.relay.kind === 'sub' ? { icon: a.relay.icon } : a.relay, a.label);
+      const link = a.via ? relayXrayLink(e.link, a.via, a.relay.port, remark) : renameLink(e.link, remark);
+      out.push({ ...a, serverId: e.serverId, link, remark });
     }
   }
   return out;

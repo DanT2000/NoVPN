@@ -121,7 +121,14 @@ export interface XrayBuildOptions {
    *  TLS с зашифрованным SNI (ECH), не-HTTP протоколы: иначе такое соединение
    *  маршрутизируется только по IP. Полному туннелю бессмысленна (там всё и так в VPN). */
   fakeDns?: boolean;
+  /** Вход к серверу через купленный прокси или чужой сервер (панель 1.8.0): исходящее
+   *  Xray самого входа. Основной канал набирается ЧЕРЕЗ него (`sockopt.dialerProxy`), так
+   *  что сайты видят прежний адрес сервера. Аварийные прокси с таким входом не сочетаются. */
+  entry?: Record<string, unknown> | null;
 }
+
+/** Тег исходящего входа в конфиге (на него ссылается dialerProxy основного канала). */
+export const ENTRY_OUTBOUND_TAG = 'entry';
 
 export function buildWhitelistXrayConfig(
   links: string[],
@@ -161,6 +168,16 @@ export function buildWhitelistXrayConfig(
       outbounds.push(o);
     }),
   );
+  if (opts.entry) {
+    // Только основной канал (тир 0): он идёт к нашему серверу через вход.
+    for (const o of outbounds) {
+      if (!String(o.tag).startsWith('proxy-t0-')) continue;
+      const st = (o.streamSettings ?? {}) as Record<string, unknown>;
+      st.sockopt = { ...((st.sockopt as Record<string, unknown> | undefined) ?? {}), dialerProxy: ENTRY_OUTBOUND_TAG };
+      o.streamSettings = st;
+    }
+    outbounds.push({ ...opts.entry, tag: ENTRY_OUTBOUND_TAG });
+  }
   outbounds.push({ protocol: 'freedom', tag: 'direct' });
   outbounds.push({ protocol: 'blackhole', tag: 'block' });
 

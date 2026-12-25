@@ -26,6 +26,7 @@ import type {
 } from '@novpn/shared';
 import { effectiveGroupRules, groupDiff, pickGroupRules, GROUP_RULE_LABELS } from '@novpn/shared';
 import type {
+  AddEntriesInput,
   AddServerInput,
   ApiClient,
   CreateUserInput,
@@ -482,7 +483,39 @@ export const mockApi: ApiClient = {
     ];
     return { ok: true, server: clone(s) };
   },
-  async updateRelay(id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null; name?: string; icon?: string | null }) {
+  async addEntries(id: string, input: AddEntriesInput) {
+    await wait(700);
+    const s = state.servers.find((x) => x.id === id)!;
+    const lines = input.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const at = new Date().toISOString();
+    const added = lines.map((line, i) => ({
+      id: `r_${Math.random().toString(16).slice(2, 10)}`,
+      kind: /^(vless|vmess|trojan|ss):\/\//i.test(line) ? ('link' as const) : ('proxy' as const),
+      viaServerId: '',
+      port: 0,
+      url: line,
+      label: (input.label && lines.length === 1 ? input.label : line.split(/[:@/]/).filter(Boolean)[1] ?? `вход ${i + 1}`).slice(0, 40),
+      enabled: true,
+      userIds: input.userIds,
+      name: lines.length === 1 ? input.name || null : null,
+      icon: input.icon ?? null,
+      createdAt: at,
+      checkedAt: at,
+      ok: true,
+      error: null,
+      latencyMs: 80 + i * 20,
+    }));
+    s.relays = [...(s.relays ?? []), ...added];
+    return { ok: true, server: clone(s), added: added.length, messages: added.map((r) => `«${r.label}»: работает (${r.latencyMs} мс)`) };
+  },
+  async orderRelays(id: string, ids: string[]) {
+    await wait(150);
+    const s = state.servers.find((x) => x.id === id)!;
+    const byId = new Map((s.relays ?? []).map((r) => [r.id, r]));
+    s.relays = ids.map((x) => byId.get(x)!).filter(Boolean);
+    return { ok: true, server: clone(s) };
+  },
+  async updateRelay(id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null; name?: string; icon?: string | null; label?: string }) {
     await wait(200);
     const s = state.servers.find((x) => x.id === id)!;
     s.relays = (s.relays ?? []).map((r) => (r.id === relayId ? { ...r, ...patch } : r));

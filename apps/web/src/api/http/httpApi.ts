@@ -32,6 +32,7 @@ import type {
   GroupApplyPreview,
 } from '@novpn/shared';
 import type {
+  AddEntriesInput,
   AddServerInput,
   ApiClient,
   CreateUserInput,
@@ -180,8 +181,11 @@ export const httpApi: ApiClient = {
     req<{ ok: boolean; panelIp: string | null; server: Server }>('PUT', `/api/admin/servers/${id}/ssh-guard`, spec),
   addRelay: (id: string, viaServerId: string, userIds: string[] | null, look?: { name?: string; icon?: string | null }) =>
     req<{ ok: boolean; server: Server }>('POST', `/api/admin/servers/${id}/relays`, { viaServerId, userIds, ...(look ?? {}) }),
-  updateRelay: (id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null; name?: string; icon?: string | null }) =>
+  updateRelay: (id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null; name?: string; icon?: string | null; label?: string }) =>
     req<{ ok: boolean; server: Server }>('PUT', `/api/admin/servers/${id}/relays/${encodeURIComponent(relayId)}`, patch),
+  addEntries: (id: string, input: AddEntriesInput) =>
+    req<{ ok: boolean; server: Server; added: number; messages: string[] }>('POST', `/api/admin/servers/${id}/entries`, input),
+  orderRelays: (id: string, ids: string[]) => req<{ ok: boolean; server: Server }>('PUT', `/api/admin/servers/${id}/relays-order`, { ids }),
   removeRelay: (id: string, relayId: string) =>
     req<{ ok: boolean; server: Server; warning: string | null }>('DELETE', `/api/admin/servers/${id}/relays/${encodeURIComponent(relayId)}`),
   checkRelay: (id: string, relayId: string) =>
