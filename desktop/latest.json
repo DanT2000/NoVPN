@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.56",
+  "version": "0.3.57",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "e070f6c3639b051415e061e5e0ea58e0d5351bf191658abc9dcf29863a1d4b30",
-  "signature": "zdZCYuLcniK18qgiTa2jIJfPNVYTAmLAv9v7mcfBVXWlU8Q1uDyLhRReH5toFe0+nz4WdFjb5OzAjyvqz6M4AA==",
-  "sizeBytes": 20006297,
-  "notes": "Меньше лишних переключений: одна неудачная проверка больше не уводит с сервера — приложение быстро перепроверяет и уходит только после второго сбоя подряд. Второй профиль того же сервера («Полный VPN») больше не считается запасным сервером — такие переходы рвали все соединения. На выбранный сервер приложение возвращается после нескольких удачных проверок, а не с первой."
+  "sha256": "e751abe1c0cc1077ee0c2b0dc99cd6e08aaa7de3fc24ed87d79984cb0b0523c7",
+  "signature": "Z3feaoysh2NAdMN2+x0eBEm9AnF3g0v5JRFVZKvH8WJb6H5EztGiTuaEpb/+2bc1gsOqwiZXp1iE8Z7ObCipAw==",
+  "sizeBytes": 20000076,
+  "notes": "Основной путь к серверу от NoVPN: если вы сами не выбирали путь, приложение подключается тем, что выбрал администратор (адрес выхода тот же). Не работает — само идёт к этому же серверу напрямую и возвращается, когда путь оживёт. Ваш выбор пути главнее."
 }
