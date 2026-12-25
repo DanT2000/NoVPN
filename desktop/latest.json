@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.57",
+  "version": "0.3.58",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "e751abe1c0cc1077ee0c2b0dc99cd6e08aaa7de3fc24ed87d79984cb0b0523c7",
-  "signature": "Z3feaoysh2NAdMN2+x0eBEm9AnF3g0v5JRFVZKvH8WJb6H5EztGiTuaEpb/+2bc1gsOqwiZXp1iE8Z7ObCipAw==",
-  "sizeBytes": 20000076,
-  "notes": "Основной путь к серверу от NoVPN: если вы сами не выбирали путь, приложение подключается тем, что выбрал администратор (адрес выхода тот же). Не работает — само идёт к этому же серверу напрямую и возвращается, когда путь оживёт. Ваш выбор пути главнее."
+  "sha256": "04a6f640c69d3b8ae3ce586af72033a52149aa86e0114fc11d635c60edd9aaa8",
+  "signature": "VOQ+D+uLvJ9Ow1lGwrrtrr+ma2GdU6ygZesca8+8+I5tNSxuyRRy2qm9JbC3KNdDg3BTbnnTTzc1Q2UqESdxDA==",
+  "sizeBytes": 20005831,
+  "notes": "Обновление теперь на виду: окно показывает, как идёт скачивание и установка, а сама установка идёт в окошке с полосой хода. Если открыть NoVPN посреди установки, он не сорвёт её — покажет окно установки, а новая версия откроется сама. Установщик больше не зависает, если NoVPN запустили во время обновления."
 }
