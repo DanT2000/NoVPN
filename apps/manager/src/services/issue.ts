@@ -50,36 +50,57 @@ export function withUserIssueLock<T>(userId: string, fn: () => Promise<T>): Prom
  *  «разрешён» в карточке ничего не давал. Теперь при обновлении подписки недостающий Xray
  *  выдаётся фоном (подписка уходит как есть, сервер появится при следующем обновлении).
  *  Только тем, кто уже ходит через Xray, и только на серверы с самовыдачей и ключами.
- *  Сбой — в «Ошибки» с именем человека и сервера, а не молча. */
+ *  Сбой — в «Ошибки» с именем человека и сервера, а не молча.
+ *
+ *  25.12.2026: владелец добавил себе «Францию 1», нажал «Сохранить», вставил ссылку в NoVPN —
+ *  сервера нет. Первое обновление отдавало подписку БЕЗ нового сервера (выдача шла фоном), а
+ *  если приложение обновлялось в последние 10 минут — выдачу вообще пропускал антидребезг.
+ *  Теперь: сохранение карточки запускает выдачу сразу (`force`), а подписка ждёт идущую
+ *  выдачу до нескольких секунд (routes.ts, waitAutoIssue). Одна выдача на человека за раз. */
 const autoIssueAt = new Map<string, number>();
 const AUTO_ISSUE_GAP_MS = 10 * 60_000;
-export function ensureXrayOnAllowedServers(user: User): Promise<number> {
+const autoIssueRunning = new Map<string, Promise<number>>();
+
+/** Разрешённые серверы, где у человека ещё нет Xray-конфига и куда панель может выдать сама. */
+export function missingXrayServers(user: User): Server[] {
+  if (!user.allowedProtocols.includes('xray')) return [];
+  return user.allowedServers
+    .map((id) => repo.getServer(id))
+    .filter((s): s is Server => !!s && !s.detached && s.autoIssue && s.protocols.includes('xray'))
+    .filter((s) => !!getServerKeys(s.host)?.xrayRealityPubKey && !repo.findActiveXrayDevice(user.id, s.id));
+}
+
+export function ensureXrayOnAllowedServers(user: User, opts: { force?: boolean } = {}): Promise<number> {
+  const inFlight = autoIssueRunning.get(user.id);
+  if (inFlight) return inFlight;
   const now = Date.now();
-  if (now - (autoIssueAt.get(user.id) ?? 0) < AUTO_ISSUE_GAP_MS) return Promise.resolve(0);
+  if (!opts.force && now - (autoIssueAt.get(user.id) ?? 0) < AUTO_ISSUE_GAP_MS) return Promise.resolve(0);
   autoIssueAt.set(user.id, now);
   if (autoIssueAt.size > 5000) autoIssueAt.clear();
   if (!user.allowedProtocols.includes('xray')) return Promise.resolve(0);
   const mine = repo.listDevicesOfUser(user.id).filter((d) => d.protocol === 'xray' && d.isActive);
   if (!mine.length) return Promise.resolve(0);
   const name = mine[mine.length - 1]!.name || 'Подписка';
-  const missing = user.allowedServers
-    .map((id) => repo.getServer(id))
-    .filter((s): s is Server => !!s && !s.detached && s.autoIssue && s.protocols.includes('xray'))
-    .filter((s) => !!getServerKeys(s.host)?.xrayRealityPubKey && !repo.findActiveXrayDevice(user.id, s.id));
+  const missing = missingXrayServers(user);
+  if (!missing.length) return Promise.resolve(0);
   // По очереди: по SSH-сессии на сервер, без шквала при одновременном обновлении.
-  return missing.reduce<Promise<number>>(
-    (p, s) =>
-      p.then((n) =>
-        issueForUser(user, name, s.id, 'xray').then(
-          () => n + 1,
-          (e) => {
-            repo.addJobError(s.name, `Автовыдача Xray для «${user.name}»: ${e instanceof Error ? e.message : 'ошибка'}`);
-            return n;
-          },
+  const run = missing
+    .reduce<Promise<number>>(
+      (p, s) =>
+        p.then((n) =>
+          issueForUser(user, name, s.id, 'xray').then(
+            () => n + 1,
+            (e) => {
+              repo.addJobError(s.name, `Автовыдача Xray для «${user.name}»: ${e instanceof Error ? e.message : 'ошибка'}`);
+              return n;
+            },
+          ),
         ),
-      ),
-    Promise.resolve(0),
-  );
+      Promise.resolve(0),
+    )
+    .finally(() => autoIssueRunning.delete(user.id));
+  autoIssueRunning.set(user.id, run);
+  return run;
 }
 
 export function issueForUser(

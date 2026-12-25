@@ -251,7 +251,7 @@ export function ServerWizard() {
           </Field>
           <Field label="Значок в подписке" hint="Свой значок вместо флага страны (напр. 🏠 для домашнего сервера). Пусто = флаг страны.">
             <div className="chip-row">
-              {['', '🏠', '⭐', '🚀', '🔒', '🌐', '⚡', '🛡️'].map((e) => (
+              {['', '🤖', '🧠', '🏠', '⭐', '🚀', '🔒', '🌐', '⚡', '🛡️'].map((e) => (
                 <Chip key={e || 'none'} label={e || 'флаг'} size="sm" active={flagEmoji === e} onClick={() => setFlagEmoji(e)} />
               ))}
             </div>

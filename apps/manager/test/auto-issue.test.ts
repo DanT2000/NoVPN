@@ -66,3 +66,23 @@ test('не выдаём: сервер не разрешён, без ключей
   await ensureXrayOnAllowedServers(user([fin.id, notAllowed.id]));
   for (const s of ['Чужой', 'Без ключей', 'Без самовыдачи']) assert.equal(errorsFor(s).length, 0, s);
 });
+
+test('сохранили карточку (force) — выдача сразу, в обход 10-минутного антидребезга', async () => {
+  const fin = server('Финляндия-5');
+  const fr = server('Франция-5');
+  const u = user([fin.id, fr.id], fin.id);
+  await ensureXrayOnAllowedServers(u);
+  await ensureXrayOnAllowedServers(u, { force: true });
+  assert.equal(errorsFor('Франция-5').length, 2, 'вторая попытка прошла, хотя 10 минут не истекли');
+});
+
+test('одна выдача на человека за раз: параллельные обновления ждут ту же', async () => {
+  const fin = server('Финляндия-6');
+  const fr = server('Франция-6');
+  const u = user([fin.id, fr.id], fin.id);
+  const a = ensureXrayOnAllowedServers(u, { force: true });
+  const b = ensureXrayOnAllowedServers(u, { force: true });
+  assert.equal(a, b, 'второй вызов получил идущую выдачу');
+  await a;
+  assert.equal(errorsFor('Франция-6').length, 1);
+});

@@ -29,26 +29,53 @@ export function relayCheckSni(exit: Server): string {
   return exit.realityMask?.sni || REALITY_SNI;
 }
 
+/** Пауза перед повторной проверкой, если первая показала поломку (фоновая перепроверка). */
+export const RELAY_SETTLE_MS = 20_000;
+
 /** Проверить цепочку «промежуточный → выход → сайт-маска» и записать результат. Сам выход
- *  панель не трогает: его адрес может быть недоступен и ей. */
-export async function checkRelayAndSave(exit: Server, relayId: string): Promise<Server | null> {
+ *  панель не трогает: его адрес может быть недоступен и ей.
+ *
+ *  24.12.2026: панель писала «ошибка SSH» и слала «вход перестал работать», хотя владелец
+ *  сидел через этот вход: путь от панели (из дома) до серверов теряет пакеты, и один
+ *  сорвавшийся SSH-вход считался поломкой входа. Теперь:
+ *  - не зашли по SSH → `checkError`, прежний ok/error не трогаем (это не ответ о входе);
+ *  - `settle` (фоновая перепроверка): поломку подтверждаем повтором через RELAY_SETTLE_MS. */
+export async function checkRelayAndSave(
+  exit: Server,
+  relayId: string,
+  opts: { settle?: boolean; settleMs?: number } = {},
+): Promise<Server | null> {
   const relay = (exit.relays ?? []).find((r) => r.id === relayId);
   if (!relay) return repo.getServer(exit.id);
   const via = repo.getServer(relay.viaServerId);
-  let res: { ok: boolean; error: string | null };
-  if (!via) res = { ok: false, error: 'Промежуточный сервер удалён из панели.' };
-  else {
+  type Outcome = { ok: boolean; error: string | null } | { unchecked: string };
+  const once = async (): Promise<Outcome> => {
+    if (!via) return { ok: false, error: 'Промежуточный сервер удалён из панели.' };
     try {
-      res = await sshCheckRelay(via, relay.port, relayCheckSni(exit));
+      return await sshCheckRelay(via, relay.port, relayCheckSni(exit));
     } catch (e) {
-      res = { ok: false, error: `Не удалось проверить: ${e instanceof Error ? e.message : String(e)}` };
+      return { unchecked: `Не удалось проверить: ${e instanceof Error ? e.message : String(e)}` };
     }
+  };
+  let res = await once();
+  if (opts.settle && 'ok' in res && !res.ok && via) {
+    await new Promise((r) => setTimeout(r, opts.settleMs ?? RELAY_SETTLE_MS));
+    const again = await once();
+    // Повтор прошёл — сбой был случайным. Повтор не состоялся — первая поломка не подтверждена.
+    res = 'ok' in again ? again : { unchecked: again.unchecked };
   }
   const fresh = repo.getServer(exit.id);
   if (!fresh) return null;
+  const at = new Date().toISOString();
   return repo.setServerRelays(
     fresh.id,
-    (fresh.relays ?? []).map((r) => (r.id === relayId ? { ...r, ok: res.ok, error: res.error, checkedAt: new Date().toISOString() } : r)),
+    (fresh.relays ?? []).map((r) =>
+      r.id !== relayId
+        ? r
+        : 'ok' in res
+          ? { ...r, ok: res.ok, error: res.error, checkError: null, checkedAt: at }
+          : { ...r, checkError: res.unchecked, checkedAt: at },
+    ),
   );
 }
 
@@ -67,7 +94,7 @@ export async function recheckDueRelays(now = Date.now()): Promise<number> {
       const via = repo.getServer(relay.viaServerId);
       if (!via || via.detached || !(await sshHasSshAccess(via.id))) continue;
       const before = relay.ok;
-      const fresh = await checkRelayAndSave(exit, relay.id);
+      const fresh = await checkRelayAndSave(exit, relay.id, { settle: true });
       n++;
       const after = (fresh?.relays ?? []).find((r) => r.id === relay.id);
       if (!after) continue;

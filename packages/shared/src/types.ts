@@ -142,6 +142,9 @@ export interface ServerRelay {
   checkedAt?: string | null;
   ok?: boolean | null;
   error?: string | null;
+  /** Последняя проверка НЕ состоялась (панель не зашла на промежуточный сервер по SSH):
+   *  ok/error остаются от прошлой удачной проверки — сбой связи с панелью ≠ «вход сломан». */
+  checkError?: string | null;
 }
 
 /** Защита SSH: блокировка подбора пароля (fail2ban + лимиты sshd) и, по желанию, вход по

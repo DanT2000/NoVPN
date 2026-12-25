@@ -1,13 +1,14 @@
 // Периодическая синхронизация статистики с VPN-серверов по SSH.
 // AmneziaWG: awg show awg0 dump → rx/tx + last-handshake по пирам.
-// Xray: xray api statsquery --reset → трафик по клиентам (нужен stats API).
+// Xray: xray api statsquery --reset → трафик по клиентам (нужен stats API), раз в 5 минут.
+// Всё нужное за проход снимается ОДНИМ входом по SSH (sshCollect, 1.7.18).
 // Сервер может отдавать и то, и другое одновременно (Finland).
 
 import tls from 'node:tls';
 import * as repo from '../repo.js';
 import { getSetting, setSetting } from '../db.js';
-import { sshHasSshAccess, sshPing, sshSyncAwg, sshSyncXray, sshReadProxyTraffic, sshRevokeAwg, sshRevokeXray, sshRevokeProxyUser, sshAddProxyUser, sshResyncDevices, sshSetXraySni, sshReadMetrics, REALITY_SNI } from './sshServer.js';
-import type { ServerMetrics } from './sshServer.js';
+import { sshHasSshAccess, sshCollect, sshPing, sshRevokeAwg, sshRevokeXray, sshRevokeProxyUser, sshAddProxyUser, sshResyncDevices, sshSetXraySni, REALITY_SNI } from './sshServer.js';
+import type { CollectResult, ServerMetrics } from './sshServer.js';
 import { getServerKeys } from './keyvault.js';
 import { notifyAdmin, notifyUser } from './telegram.js';
 import { recheckDueRelays } from './relays.js';
@@ -162,12 +163,20 @@ function clearSyncErr(serverId: string, op: string): void {
   lastSyncErrAt.delete(`${serverId}|${op}`);
 }
 
-// Нагрузку снимаем раз в минуту: реже — и пики сетевой скорости (нужны, чтобы понять,
-// хватает ли канала) размажутся до неузнаваемости. Замер CPU держит SSH ~1 с на
-// сервер — при паре серверов это ничего. Точка в минуту = ~1.5 МБ в месяц на сервер.
+// Нагрузку снимаем каждый проход (раз в минуту): реже — и пики сетевой скорости (нужны,
+// чтобы понять, хватает ли канала) размажутся до неузнаваемости. Точка в минуту = ~1.5 МБ
+// в месяц на сервер.
 let lastAnomalyCheckAt = 0;
-const lastMetricsAt = new Map<string, number>();
-const METRICS_GAP_MS = 60 * 1000;
+// Счётчики Xray — раз в 5 минут. `xray api statsquery` запускает вторую копию Xray (~1–2,4 с
+// процессора на слабом тарифе): раз в минуту это ~40 % квоты сервера на 1/10 ядра (25.12.2026,
+// «Франция-Claude» упёрлась в лимит хостера). Трафик не теряется — Xray копит счётчики до
+// следующего чтения (--reset обнуляет только прочитанное).
+export const XRAY_STATS_GAP_MS = 5 * 60 * 1000;
+const lastXrayStatsAt = new Map<string, number>();
+/** Пора ли снимать счётчики Xray с сервера в этом проходе. */
+export function xrayStatsDue(serverId: string, now = Date.now()): boolean {
+  return now - (lastXrayStatsAt.get(serverId) ?? 0) >= XRAY_STATS_GAP_MS;
+}
 
 const asGb = (b: number) => `${(b / 1e9).toFixed(1)} ГБ`;
 
@@ -282,32 +291,35 @@ export async function syncAllServers(): Promise<void> {
       // тогда сорвавшаяся соседняя операция не делает проход «без связи».
       let contact = false;
 
-      // Нагрузка сервера: CPU/ОЗУ/диск/сеть тем же заходом по SSH, раз в 5 минут.
-      // Пишем ДО проверки порогов, чтобы свежий замер попал в оценку «держится ли CPU».
-      if (Date.now() - (lastMetricsAt.get(s.id) ?? 0) >= METRICS_GAP_MS) {
-        lastMetricsAt.set(s.id, Date.now());
-        try {
-          const m = await sshReadMetrics(s.id);
-          contact = true;
-          if (m) {
-            repo.recordServerMetrics(s.id, m);
-            await checkLoadAlerts(s.name, s.id, m);
-          }
-          clearSyncErr(s.id, 'Метрики нагрузки');
-        } catch (e) {
-          logSyncError(s.name, s.id, 'Метрики нагрузки', e);
-        }
-      }
-
       const hasAwg = s.protocols.includes('amneziawg');
       const hasXray = s.protocols.includes('xray');
       const hasProxy = (s.protocols as string[]).some((p) => PROXY_PROTOS.includes(p));
+
+      // Всё за проход — ОДНИМ входом по SSH: нагрузка (CPU/ОЗУ/диск/сеть) каждый раз, AWG и
+      // прокси каждый раз (дёшево), Xray — раз в 5 минут (см. XRAY_STATS_GAP_MS). Метрики
+      // пишем ДО проверки порогов, чтобы свежий замер попал в оценку «держится ли CPU».
+      const wantXray = hasXray && xrayStatsDue(s.id);
+      // Отметку ставим ДО захода: --reset деструктивен, повтор в следующем проходе после
+      // оборванного сеанса потерял бы дельту не больше, чем раньше (не ретраим).
+      if (wantXray) lastXrayStatsAt.set(s.id, Date.now());
+      let col: CollectResult = {};
+      try {
+        col = await sshCollect(s.id, { metrics: true, awg: hasAwg, xray: wantXray, proxy: hasProxy });
+        contact = true;
+        clearSyncErr(s.id, 'Сбор данных');
+      } catch (e) {
+        logSyncError(s.name, s.id, 'Сбор данных', e);
+      }
+      if (col.metrics) {
+        repo.recordServerMetrics(s.id, col.metrics);
+        await checkLoadAlerts(s.name, s.id, col.metrics);
+      }
 
       // Авто-сверка reality-SNI: если сохранённый SNI сервера = наш дефолт
       // (миграция уже перевела на cdn.dodostatic.net), но server.json на сервере
       // ещё не приведён — применяем один раз за процесс. Закрывает разрыв
       // «ссылки обновлены, а сервер нет» без ручного действия и без UI.
-      if (hasXray && !sniReconciled.has(s.id)) {
+      if (hasXray && contact && !sniReconciled.has(s.id)) {
         try {
           if (getServerKeys(s.host)?.xraySni === REALITY_SNI) {
             await sshSetXraySni(s);
@@ -319,122 +331,94 @@ export async function syncAllServers(): Promise<void> {
       }
       const devices = repo.listServerDeviceKeys(s.id);
       const affected = new Set<string>();
-      let reachable = false;
+      const reachable = contact;
 
       // --- AmneziaWG ---
-      if (hasAwg) {
-        try {
-          const peers = await sshSyncAwg(s.id);
-          reachable = true;
-          clearSyncErr(s.id, 'Синхронизация AWG');
-          const byKey = new Map(peers.map((p) => [p.publicKey, p]));
-          for (const d of devices) {
-            if (d.protocol !== 'amneziawg' || !d.publicKey) continue;
-            const p = byKey.get(d.publicKey);
-            if (!p) continue;
+      if (col.awg) {
+        const peers = col.awg;
+        const byKey = new Map(peers.map((p) => [p.publicKey, p]));
+        for (const d of devices) {
+          if (d.protocol !== 'amneziawg' || !d.publicKey) continue;
+          const p = byKey.get(d.publicKey);
+          if (!p) continue;
 
-            // Счётчики ядра обнуляются при перезапуске интерфейса (awg-quick
-            // down/up, ребут). Раньше сырое значение писалось поверх накопленного,
-            // и потреблённый трафик обнулялся — квоту можно было сбросить
-            // перезапуском. Копим сами: прирост с прошлого замера, падение
-            // счётчика трактуем как сброс.
-            const prev = repo.getDeviceCounters(d.id);
-            const rxDelta = p.rx >= prev.rxRaw ? p.rx - prev.rxRaw : p.rx;
-            const txDelta = p.tx >= prev.txRaw ? p.tx - prev.txRaw : p.tx;
-            const rxTotal = prev.rxTotal + rxDelta;
-            const txTotal = prev.txTotal + txDelta;
+          // Счётчики ядра обнуляются при перезапуске интерфейса (awg-quick
+          // down/up, ребут). Раньше сырое значение писалось поверх накопленного,
+          // и потреблённый трафик обнулялся — квоту можно было сбросить
+          // перезапуском. Копим сами: прирост с прошлого замера, падение
+          // счётчика трактуем как сброс.
+          const prev = repo.getDeviceCounters(d.id);
+          const rxDelta = p.rx >= prev.rxRaw ? p.rx - prev.rxRaw : p.rx;
+          const txDelta = p.tx >= prev.txRaw ? p.tx - prev.txRaw : p.tx;
+          const rxTotal = prev.rxTotal + rxDelta;
+          const txTotal = prev.txTotal + txDelta;
 
-            const fields: Record<string, unknown> = {
-              received_bytes: rxTotal,
-              sent_bytes: txTotal,
-              rx_raw: p.rx,
-              tx_raw: p.tx,
-              traffic_gb: (rxTotal + txTotal) / 1e9,
-            };
-            if (p.handshake > 0) fields.last_seen_at = new Date(p.handshake * 1000).toISOString();
-            repo.updateDeviceFields(d.id, fields);
-            // Тот же прирост кладём в посуточную разбивку — по ней потом видно,
-            // кто именно израсходовал трафик в конкретный день.
-            repo.addTrafficSample(d.id, rxDelta + txDelta);
-            if (d.userId) affected.add(d.userId);
-          }
-        } catch (e) {
-          logSyncError(s.name, s.id, 'Синхронизация AWG', e);
+          const fields: Record<string, unknown> = {
+            received_bytes: rxTotal,
+            sent_bytes: txTotal,
+            rx_raw: p.rx,
+            tx_raw: p.tx,
+            traffic_gb: (rxTotal + txTotal) / 1e9,
+          };
+          if (p.handshake > 0) fields.last_seen_at = new Date(p.handshake * 1000).toISOString();
+          repo.updateDeviceFields(d.id, fields);
+          // Тот же прирост кладём в посуточную разбивку — по ней потом видно,
+          // кто именно израсходовал трафик в конкретный день.
+          repo.addTrafficSample(d.id, rxDelta + txDelta);
+          if (d.userId) affected.add(d.userId);
         }
       }
 
       // --- Xray (stats API, statsquery --reset даёт дельту с прошлого замера) ---
-      if (hasXray) {
-        try {
-          const stats = await sshSyncXray(s.id);
-          reachable = true;
-          clearSyncErr(s.id, 'Синхронизация Xray');
-          const byUuid = new Map(stats.map((x) => [x.uuid, x]));
-          const now = repo.nowIso();
-          for (const d of devices) {
-            if (d.protocol !== 'xray' || !d.uuid) continue;
-            const x = byUuid.get(d.uuid);
-            if (!x) continue;
-            // --reset вернул уже дельту → просто прибавляем к накопленному.
-            const prev = repo.getDeviceCounters(d.id);
-            const rxTotal = prev.rxTotal + (x.down || 0); // приём пользователем = downlink
-            const txTotal = prev.txTotal + (x.up || 0); // отдача пользователем = uplink
+      if (col.xray) {
+        const stats = col.xray;
+        const byUuid = new Map(stats.map((x) => [x.uuid, x]));
+        const now = repo.nowIso();
+        for (const d of devices) {
+          if (d.protocol !== 'xray' || !d.uuid) continue;
+          const x = byUuid.get(d.uuid);
+          if (!x) continue;
+          // --reset вернул уже дельту → просто прибавляем к накопленному.
+          const prev = repo.getDeviceCounters(d.id);
+          const rxTotal = prev.rxTotal + (x.down || 0); // приём пользователем = downlink
+          const txTotal = prev.txTotal + (x.up || 0); // отдача пользователем = uplink
 
-            const fields: Record<string, unknown> = {
-              received_bytes: rxTotal,
-              sent_bytes: txTotal,
-              traffic_gb: (rxTotal + txTotal) / 1e9,
-            };
-            // Был трафик в этом цикле → устройство сейчас активно.
-            if ((x.up || 0) + (x.down || 0) > 0) fields.last_seen_at = now;
-            repo.updateDeviceFields(d.id, fields);
-            // Тот же прирост — в посуточную разбивку (кто израсходовал и когда).
-            repo.addTrafficSample(d.id, (x.up || 0) + (x.down || 0));
-            if (d.userId) affected.add(d.userId);
-          }
-        } catch (e) {
-          logSyncError(s.name, s.id, 'Синхронизация Xray', e);
+          const fields: Record<string, unknown> = {
+            received_bytes: rxTotal,
+            sent_bytes: txTotal,
+            traffic_gb: (rxTotal + txTotal) / 1e9,
+          };
+          // Был трафик в этом цикле → устройство сейчас активно.
+          if ((x.up || 0) + (x.down || 0) > 0) fields.last_seen_at = now;
+          repo.updateDeviceFields(d.id, fields);
+          // Тот же прирост — в посуточную разбивку (кто израсходовал и когда).
+          repo.addTrafficSample(d.id, (x.up || 0) + (x.down || 0));
+          if (d.userId) affected.add(d.userId);
         }
       }
 
       // --- Прокси (3proxy): трафик по логинам из логов, суточный файл ---
-      if (hasProxy) {
-        try {
-          const traffic = await sshReadProxyTraffic(s.id);
-          reachable = true;
-          clearSyncErr(s.id, 'Синхронизация прокси');
-          const byLogin = new Map(traffic.map((t) => [t.login, t.bytes]));
-          const now = repo.nowIso();
-          for (const acc of repo.listServerProxyAccounts(s.id)) {
-            const raw = byLogin.get(acc.login);
-            if (raw == null) continue;
-            // raw — суммарный трафик за СЕГОДНЯ. При суточной ротации лога он
-            // падает (новый файл) → трактуем как сброс и берём весь raw.
-            const prev = repo.getProxyCounters(acc.id);
-            const delta = raw >= prev.rxRaw ? raw - prev.rxRaw : raw;
-            const total = prev.total + delta;
-            repo.updateProxyAccountTraffic(acc.id, {
-              receivedBytes: total,
-              sentBytes: 0,
-              rxRaw: raw,
-              lastSeenAt: delta > 0 ? now : undefined,
-            });
-            // Трафик прокси теперь входит в квоту → пересчитать расход пользователя,
-            // даже если у него не было трафика по устройствам в этом цикле.
-            if (acc.user_id) affected.add(acc.user_id);
-          }
-        } catch (e) {
-          logSyncError(s.name, s.id, 'Синхронизация прокси', e);
-        }
-      }
-
-      // --- сервер без собираемой статистики: просто проверяем живость ---
-      if (!hasAwg && !hasXray && !hasProxy) {
-        try {
-          await sshPing(s.id);
-          reachable = true;
-        } catch {
-          /* offline ниже */
+      if (col.proxy) {
+        const traffic = col.proxy;
+        const byLogin = new Map(traffic.map((t) => [t.login, t.bytes]));
+        const now = repo.nowIso();
+        for (const acc of repo.listServerProxyAccounts(s.id)) {
+          const raw = byLogin.get(acc.login);
+          if (raw == null) continue;
+          // raw — суммарный трафик за СЕГОДНЯ. При суточной ротации лога он
+          // падает (новый файл) → трактуем как сброс и берём весь raw.
+          const prev = repo.getProxyCounters(acc.id);
+          const delta = raw >= prev.rxRaw ? raw - prev.rxRaw : raw;
+          const total = prev.total + delta;
+          repo.updateProxyAccountTraffic(acc.id, {
+            receivedBytes: total,
+            sentBytes: 0,
+            rxRaw: raw,
+            lastSeenAt: delta > 0 ? now : undefined,
+          });
+          // Трафик прокси теперь входит в квоту → пересчитать расход пользователя,
+          // даже если у него не было трафика по устройствам в этом цикле.
+          if (acc.user_id) affected.add(acc.user_id);
         }
       }
       await settleUnreachable(s.name, s.id, { contact: contact || reachable, verify: () => verifyServerDown(s) });

@@ -688,7 +688,7 @@ function RelayAudience({ server, value, onChange }: { server: Server; value: str
   );
 }
 
-const RELAY_ICONS = [RELAY_DEFAULT_ICON, '🛡️', '🔁', '⚡', '🌐', '🚀', ''];
+const RELAY_ICONS = [RELAY_DEFAULT_ICON, '🤖', '🛡️', '🔁', '⚡', '🌐', '🚀', ''];
 
 /* Название и значок варианта + предпросмотр: ровно то, что покажет приложение NoVPN. */
 function RelayLook({
@@ -792,6 +792,11 @@ function RelayPanel({ server }: { server: Server }) {
               {st.t}
               {r.checkedAt ? <span className="muted"> · проверено {fmtAt(r.checkedAt)}</span> : null}
             </div>
+            {r.checkError ? (
+              <div className="small muted" style={{ marginTop: 2 }}>
+                Последняя проверка не состоялась — панель не достучалась до «{via}» по SSH. Это не значит, что вход сломан: статус выше — с прошлой удачной проверки.
+              </div>
+            ) : null}
             <div className="row" style={{ gap: 10, alignItems: 'center', marginTop: 6 }}>
               <Toggle
                 on={r.enabled}
@@ -1429,9 +1434,9 @@ function ServerEditForm({ server, onClose, initialTab = 'main' }: { server: Serv
             ) : null}
           </select>
         </Field>
-        <Field label="Значок в подписке" hint="Свой значок вместо флага страны (напр. 🏠). Пусто = флаг.">
+        <Field label="Значок в подписке" hint="Значок рядом с флагом страны: 🤖 — сервер для нейросетей, 🏠 — домашний. Пусто — только флаг.">
           <div className="chip-row">
-            {['', '🏠', '⭐', '🚀', '🔒', '🌐', '⚡', '🛡️'].map((e) => (
+            {['', '🤖', '🧠', '🏠', '⭐', '🚀', '🔒', '🌐', '⚡', '🛡️'].map((e) => (
               <Chip key={e || 'none'} label={e || 'флаг'} size="sm" active={flagEmoji === e} onClick={() => setFlagEmoji(e)} />
             ))}
           </div>

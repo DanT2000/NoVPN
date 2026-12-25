@@ -1526,12 +1526,15 @@ echo "HTTPS_PORT=${wantHttps ? '$HTTPS_PUB' : ''}"`;
   return { user, pass, httpPort: num('HTTP_PORT'), socksPort: num('SOCKS_PORT'), httpsPort: num('HTTPS_PORT'), httpsHost: wantHttps ? domain : null, httpsError };
 }
 
-// Сбор статистики AmneziaWG: rx/tx и время последнего рукопожатия по каждому пиру.
-export async function sshSyncAwg(
-  serverId: string,
-): Promise<Array<{ publicKey: string; handshake: number; rx: number; tx: number }>> {
-  const out = await runScript(creds(serverId), `awg show awg0 dump | awk 'NR>1{print $1" "$5" "$6" "$7}'`, 45000);
-  const peers: Array<{ publicKey: string; handshake: number; rx: number; tx: number }> = [];
+// ── Сбор данных с сервера ──
+// Скрипты разделов и их разбор отделены от SSH: один и тот же раздел панель берёт и
+// отдельным заходом (sshSyncAwg и т.п.), и вместе с остальными за ОДИН заход (sshCollect).
+
+/** AmneziaWG: rx/tx и время последнего рукопожатия по каждому пиру. */
+const AWG_SECTION = `awg show awg0 dump | awk 'NR>1{print $1" "$5" "$6" "$7}'`;
+export type AwgPeerStat = { publicKey: string; handshake: number; rx: number; tx: number };
+export function parseAwgSection(out: string): AwgPeerStat[] {
+  const peers: AwgPeerStat[] = [];
   for (const line of out.split('\n')) {
     const p = line.trim().split(/\s+/);
     if (p.length >= 4 && p[0] && p[0].length > 20) {
@@ -1541,27 +1544,15 @@ export async function sshSyncAwg(
   return peers;
 }
 
-/** Собрать статистику Xray по клиентам с прошлого замера.
- *  Требует включённого stats API (api-inbound 127.0.0.1:10085 + policy level 0).
- *  statsquery --reset возвращает трафик С МОМЕНТА ПРОШЛОГО ЗАМЕРА и обнуляет
- *  счётчик — панель сама копит накопленное (устойчиво к рестарту контейнера,
- *  который обнуляет in-memory статистику Xray). Связка email→uuid берётся из
- *  server.json, поэтому работает и для старых, уже выданных конфигов.
- *  Если stats API не включён — вернёт пустой список (не ошибка). */
-export async function sshSyncXray(
-  serverId: string,
-): Promise<Array<{ uuid: string; up: number; down: number }>> {
-  // Карту email→uuid отдаём JSON-ом: email может содержать пробелы (legacy /
-  // 3x-ui клиенты) — split по пробелам такие ломает.
-  const script = `set -e
-echo '---MAP---'
+/** Xray: карта email→uuid из server.json (JSON-ом: email может содержать пробелы —
+ *  legacy / 3x-ui клиенты) и счётчики stats API с прошлого замера. */
+const XRAY_SECTION = `echo '---MAP---'
 python3 -c "import json,sys;c=json.load(open('/opt/amnezia/xray/server.json'));json.dump([[(x.get('email') or x['id']),x['id']] for x in c['inbounds'][0]['settings']['clients']],sys.stdout)" 2>/dev/null || true
 echo
 echo '---STATS---'
 docker exec amnezia-xray xray api statsquery --server=127.0.0.1:10085 --reset 2>/dev/null || true`;
-  // ВАЖНО: statsquery --reset ДЕСТРУКТИВНО (обнуляет серверные счётчики) — НЕ ретраим,
-  // иначе транзиентный обрыв после reset потерял бы дельту трафика (недоучёт квоты).
-  const out = await runScript(creds(serverId), script, 45000);
+export type XrayUserStat = { uuid: string; up: number; down: number };
+export function parseXraySection(out: string): XrayUserStat[] {
   const mapPart = out.split('---MAP---')[1]?.split('---STATS---')[0] ?? '';
   const statPart = out.split('---STATS---')[1] ?? '';
   const emailToUuid = new Map<string, string>();
@@ -1587,22 +1578,17 @@ docker exec amnezia-xray xray api statsquery --server=127.0.0.1:10085 --reset 2>
   } catch {
     /* нет статистики / неполный JSON — вернём то, что смогли (обычно пусто) */
   }
-  const res: Array<{ uuid: string; up: number; down: number }> = [];
-  for (const [email, uuid] of emailToUuid) {
-    res.push({ uuid, up: up.get(email) ?? 0, down: down.get(email) ?? 0 });
-  }
+  const res: XrayUserStat[] = [];
+  for (const [email, uuid] of emailToUuid) res.push({ uuid, up: up.get(email) ?? 0, down: down.get(email) ?? 0 });
   return res;
 }
 
-/** Собрать трафик прокси по логинам из логов 3proxy (свежий суточный файл).
- *  Возвращает суммарные байты за текущий день на логин; накопление и обработку
- *  суточного сброса делает вызывающий (как у AWG). Пусто, если логов нет. */
-export async function sshReadProxyTraffic(serverId: string): Promise<Array<{ login: string; bytes: number }>> {
-  // Чистим логи старше 14 дней (3proxy с суточной ротацией без счётчика копит
-  // файлы), затем берём самый свежий файл (= сегодняшний) и суммируем %I+%O.
-  const cmd = `find /var/log/3proxy -name '3p.log.*' -mtime +14 -delete 2>/dev/null; f=$(ls -t /var/log/3proxy/3p.log.* 2>/dev/null | head -1); [ -n "$f" ] && awk '$2!="-"{t[$2]+=$3+$4} END{for(u in t)print u" "t[u]}' "$f" || true`;
-  const out = await runScript(creds(serverId), cmd, 45000);
-  const res: Array<{ login: string; bytes: number }> = [];
+/** Прокси (3proxy): трафик по логинам за сегодня из свежего суточного лога. Заодно чистим
+ *  логи старше 14 дней (3proxy с суточной ротацией без счётчика копит файлы). */
+const PROXY_SECTION = `find /var/log/3proxy -name '3p.log.*' -mtime +14 -delete 2>/dev/null; f=$(ls -t /var/log/3proxy/3p.log.* 2>/dev/null | head -1); [ -n "$f" ] && awk '$2!="-"{t[$2]+=$3+$4} END{for(u in t)print u" "t[u]}' "$f" || true`;
+export type ProxyLoginStat = { login: string; bytes: number };
+export function parseProxySection(out: string): ProxyLoginStat[] {
+  const res: ProxyLoginStat[] = [];
   for (const line of out.split('\n')) {
     const p = line.trim().split(/\s+/);
     if (p.length >= 2 && p[0]) res.push({ login: p[0], bytes: Number(p[1]) || 0 });
@@ -1610,17 +1596,10 @@ export async function sshReadProxyTraffic(serverId: string): Promise<Array<{ log
   return res;
 }
 
-/** Лёгкая проверка живости сервера по SSH (для серверов без AWG-статистики).
- *  Бросает, если сервер не ответил. */
-export async function sshPing(serverId: string): Promise<void> {
-  await runScript(creds(serverId), 'echo ok', 40000);
-}
-
-/** Мгновенные метрики нагрузки сервера. Агент не нужен: всё читается из /proc и df
- *  одной короткой командой в том же sync-цикле, что уже ходит по SSH.
- *  CPU считаем честно — два замера /proc/stat с паузой в секунду (мгновенная
- *  загрузка, а не load average, который на多ядерных вводит в заблуждение).
- *  Сеть отдаём НАКОПИТЕЛЬНО (байты с загрузки) — скорость панель считает по дельте. */
+/** Мгновенные метрики нагрузки сервера: всё читается из /proc и df.
+ *  CPU — два замера /proc/stat с паузой в секунду (мгновенная загрузка, а не load average,
+ *  который на многоядерных вводит в заблуждение). Сеть — НАКОПИТЕЛЬНО (байты с загрузки),
+ *  скорость панель считает по дельте. */
 export interface ServerMetrics {
   cpuPct: number;
   memTotal: number;
@@ -1631,9 +1610,7 @@ export interface ServerMetrics {
   netTx: number;
   uptimeSec: number;
 }
-export async function sshReadMetrics(serverId: string): Promise<ServerMetrics | null> {
-  const script = `set +e
-r1=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t" "($5+$6)}' /proc/stat)
+const METRICS_SECTION = `r1=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t" "($5+$6)}' /proc/stat)
 sleep 1
 r2=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t" "($5+$6)}' /proc/stat)
 CPU=$(echo "$r1 $r2" | awk '{dt=$3-$1; di=$4-$2; if(dt>0){v=100*(dt-di)/dt; if(v<0)v=0; if(v>100)v=100; printf "%.1f", v} else printf "0"}')
@@ -1642,22 +1619,107 @@ DISK=$(df -B1 / 2>/dev/null | awk 'NR==2{printf "%d %d", $2, $3}')
 NET=$(awk 'NR>2{gsub(/:/," "); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "%d %d", rx, tx}' /proc/net/dev)
 UP=$(awk '{printf "%d", $1}' /proc/uptime)
 echo "METRICS $CPU $MEM $DISK $NET $UP"`;
-  const out = await runScript(creds(serverId), script, 40000);
+export function parseMetricsSection(out: string): ServerMetrics | null {
   const line = out.split('\n').find((l) => l.startsWith('METRICS '));
   if (!line) return null;
   const p = line.trim().split(/\s+/).slice(1).map(Number);
   // cpu, memTotal, memUsed, diskTotal, diskUsed, netRx, netTx, uptime
   if (p.length < 8 || p.some((v) => !Number.isFinite(v))) return null;
-  return {
-    cpuPct: p[0]!,
-    memTotal: p[1]!,
-    memUsed: p[2]!,
-    diskTotal: p[3]!,
-    diskUsed: p[4]!,
-    netRx: p[5]!,
-    netTx: p[6]!,
-    uptimeSec: p[7]!,
+  return { cpuPct: p[0]!, memTotal: p[1]!, memUsed: p[2]!, diskTotal: p[3]!, diskUsed: p[4]!, netRx: p[5]!, netTx: p[6]!, uptimeSec: p[7]! };
+}
+
+export async function sshSyncAwg(serverId: string): Promise<AwgPeerStat[]> {
+  return parseAwgSection(await runScript(creds(serverId), AWG_SECTION, 45000));
+}
+
+/** Собрать статистику Xray по клиентам с прошлого замера.
+ *  Требует включённого stats API (api-inbound 127.0.0.1:10085 + policy level 0).
+ *  statsquery --reset возвращает трафик С МОМЕНТА ПРОШЛОГО ЗАМЕРА и обнуляет
+ *  счётчик — панель сама копит накопленное (устойчиво к рестарту контейнера,
+ *  который обнуляет in-memory статистику Xray). Связка email→uuid берётся из
+ *  server.json, поэтому работает и для старых, уже выданных конфигов.
+ *  Если stats API не включён — вернёт пустой список (не ошибка).
+ *  ВАЖНО: statsquery --reset ДЕСТРУКТИВНО (обнуляет серверные счётчики) — НЕ ретраим,
+ *  иначе транзиентный обрыв после reset потерял бы дельту трафика (недоучёт квоты). */
+export async function sshSyncXray(serverId: string): Promise<XrayUserStat[]> {
+  return parseXraySection(await runScript(creds(serverId), XRAY_SECTION, 45000));
+}
+
+export async function sshReadProxyTraffic(serverId: string): Promise<ProxyLoginStat[]> {
+  return parseProxySection(await runScript(creds(serverId), PROXY_SECTION, 45000));
+}
+
+/** Лёгкая проверка живости сервера по SSH. Бросает, если сервер не ответил. */
+export async function sshPing(serverId: string): Promise<void> {
+  await runScript(creds(serverId), 'echo ok', 40000);
+}
+
+export async function sshReadMetrics(serverId: string): Promise<ServerMetrics | null> {
+  return parseMetricsSection(await runScript(creds(serverId), METRICS_SECTION, 40000));
+}
+
+/** Что снять за один заход. */
+export interface CollectWant {
+  metrics: boolean;
+  awg: boolean;
+  xray: boolean;
+  proxy: boolean;
+}
+export interface CollectResult {
+  metrics?: ServerMetrics | null;
+  awg?: AwgPeerStat[];
+  xray?: XrayUserStat[];
+  proxy?: ProxyLoginStat[];
+}
+const SECTION_MARK = '@@NOVPN-SECTION@@';
+const SECTIONS: Array<[keyof CollectWant, string]> = [
+  ['metrics', METRICS_SECTION],
+  ['awg', AWG_SECTION],
+  ['xray', XRAY_SECTION],
+  ['proxy', PROXY_SECTION],
+];
+
+/** Скрипт одного захода: нужные разделы, каждый в своей подоболочке под меткой — сбой
+ *  одного раздела не обрывает остальные. */
+export function collectScript(want: CollectWant): string {
+  const parts = ['set +e'];
+  for (const [k, body] of SECTIONS) if (want[k]) parts.push(`echo '${SECTION_MARK} ${k}'`, `(\n${body}\n)`);
+  return parts.join('\n');
+}
+
+/** Разобрать вывод одного захода по разделам. Раздел без метки (сеанс оборвался раньше) —
+ *  отсутствует в результате: вызывающий трактует его как «не снято», а не как «пусто». */
+export function parseCollect(out: string, want: CollectWant): CollectResult {
+  const text: Partial<Record<keyof CollectWant, string>> = {};
+  let cur: keyof CollectWant | null = null;
+  const buf: string[] = [];
+  const flush = () => {
+    if (cur) text[cur] = buf.join('\n');
+    buf.length = 0;
   };
+  for (const line of out.split('\n')) {
+    const m = line.startsWith(SECTION_MARK) ? (line.slice(SECTION_MARK.length).trim() as keyof CollectWant) : null;
+    if (m && SECTIONS.some(([k]) => k === m)) {
+      flush();
+      cur = m;
+    } else if (cur) buf.push(line);
+  }
+  flush();
+  const r: CollectResult = {};
+  if (want.metrics && text.metrics !== undefined) r.metrics = parseMetricsSection(text.metrics);
+  if (want.awg && text.awg !== undefined) r.awg = parseAwgSection(text.awg);
+  if (want.xray && text.xray !== undefined) r.xray = parseXraySection(text.xray);
+  if (want.proxy && text.proxy !== undefined) r.proxy = parseProxySection(text.proxy);
+  return r;
+}
+
+/** Снять всё нужное за ОДИН вход по SSH (1.7.18). Раньше каждый проход открывал на сервер
+ *  2–4 отдельных входа в минуту (метрики, AWG, Xray, прокси); на слабом тарифе это заметная
+ *  доля процессора: 25.12.2026 «Франция-Claude» (1/10 ядра у HostVDS) упёрлась в квоту, и
+ *  ~40 % её лимита съедал ежеминутный `docker exec xray api statsquery` — запуск второй
+ *  копии Xray ради счётчиков. Поэтому Xray-раздел вызывающий просит реже (sync.ts). */
+export async function sshCollect(serverId: string, want: CollectWant): Promise<CollectResult> {
+  return parseCollect(await runScript(creds(serverId), collectScript(want), 90000), want);
 }
 
 export async function sshRevokeXray(server: Server, uuid: string): Promise<void> {

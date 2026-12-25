@@ -240,7 +240,32 @@ router.get('/guide/:appId', (req, res) => {
 //
 // Токен подписки ОТДЕЛЬНЫЙ от токена входа: подписка живёт в приложении и может
 // утечь вместе с ним, но пускать в личный кабинет она не должна.
-router.get('/sub/:token', (req, res) => {
+/** Выдача на только что разрешённый сервер: подписка ждёт её до AUTO_ISSUE_WAIT_MS, чтобы
+ *  первое же обновление после «Сохранить» уже несло новый сервер (25.12.2026). Дольше не ждём:
+ *  приложение не должно висеть на медленном сервере — тогда сервер появится в следующий раз. */
+const AUTO_ISSUE_WAIT_MS = 8000;
+function waitAutoIssue(u: NonNullable<ReturnType<typeof repo.getUser>>): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, AUTO_ISSUE_WAIT_MS);
+    ensureXrayOnAllowedServers(u)
+      .catch(() => 0)
+      .finally(() => {
+        clearTimeout(t);
+        resolve();
+      });
+  });
+}
+/** Асинхронный обработчик без риска необработанного отказа (Express 4 его не ловит). */
+function safeAsync(fn: (req: Request, res: express.Response) => Promise<unknown>) {
+  return (req: Request, res: express.Response) => {
+    fn(req, res).catch((e) => {
+      console.error('[route]', req.path.replace(/\/sub\/[^/]+/, '/sub/…'), e instanceof Error ? e.message : e);
+      if (!res.headersSent) res.status(500).send('');
+    });
+  };
+}
+
+router.get('/sub/:token', safeAsync(async (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
   if (!u || !u.isActive) return res.status(404).send('');
   if (u.expiresAt && new Date(u.expiresAt) < new Date()) return res.status(404).send('');
@@ -249,8 +274,8 @@ router.get('/sub/:token', (req, res) => {
   // ниже и перестанет подключаться). Раньше подписка продолжала слать конфиги
   // даже при превышении лимита трафика.
   const overQuota = u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb;
-  // Разрешённый сервер без Xray-конфига — выдаём фоном (появится при следующем обновлении).
-  if (!overQuota) void ensureXrayOnAllowedServers(u).catch(() => {});
+  // Разрешённый сервер без Xray-конфига — выдаём и ждём до нескольких секунд (waitAutoIssue).
+  if (!overQuota) await waitAutoIssue(u);
   // Одна подписка = ОДИН Xray-конфиг на сервер (дедуп на чтении — см. repo). Варианты
   // «через промежуточный сервер» — после обычных: позиции прежних профилей не сдвигаются.
   const baseEntries = overQuota ? [] : repo.subscriptionXrayEntries(u.id);
@@ -292,7 +317,7 @@ router.get('/sub/:token', (req, res) => {
   }
   setHappAnnounce(res, req as never);
   res.send(Buffer.from(links.join('\n'), 'utf8').toString('base64'));
-});
+}));
 
 // Полный Xray-конфиг с обходом «белых списков»: RU-домены напрямую, остальное —
 // через reality-прокси. Для V2RayNG/Xray-core (импорт как «свой конфиг»). Тот же
@@ -668,12 +693,12 @@ function sendUserXrayFull(
 // JSON-МАССИВ конфигов (формат экосистемы: Happ/v2rayNG/Streisand создают по профилю
 // на элемент из одной подписки, человек переключается в приложении). Один сервер →
 // один JSON-объект (прежнее поведение, совместимость с уже добавленными ссылками).
-router.get('/sub/:token/full', (req, res) => {
+router.get('/sub/:token/full', safeAsync(async (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
   if (!u || !u.isActive) return res.status(404).send('');
   if (u.expiresAt && new Date(u.expiresAt) < new Date()) return res.status(404).send('');
   const overQuota = u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb;
-  if (!overQuota) void ensureXrayOnAllowedServers(u).catch(() => {});
+  if (!overQuota) await waitAutoIssue(u);
   // Старейший конфиг первым: у уже подключённых людей первый профиль в приложении
   // остаётся их исходным сервером (entries идут новые-первыми — разворачиваем).
   const entries = (overQuota ? [] : repo.subscriptionXrayEntries(u.id)).reverse();
@@ -721,7 +746,7 @@ router.get('/sub/:token/full', (req, res) => {
     parts.length === 1 ? parts[0]! : `[\n${parts.join(',\n')}\n]`,
     geoDat ? happRoutingLink(reqOrigin(req as never), lanSubnets) : undefined,
   );
-});
+}));
 
 /**
  * Метаданные подписки для клиентского приложения (NOVPN-CLIENT-CONTRACT).
@@ -737,7 +762,7 @@ router.get('/sub/:token/full', (req, res) => {
  * Ключ сопоставления — host: serverId внутри конфига подписки не передаётся, а remark
  * (имя с флагом) администратор переименовывает.
  */
-router.get('/sub/:token/meta.json', (req, res) => {
+router.get('/sub/:token/meta.json', safeAsync(async (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
   // Отзыв доступа должен реально срабатывать. Клиент держит last-known-good и по
   // сетевой ошибке кэш не стирает — значит «доступ отозван» обязано отличаться от
@@ -755,7 +780,7 @@ router.get('/sub/:token/meta.json', (req, res) => {
     const d = deviceDenial(dv, u.deviceLimit);
     return res.status(403).json(err(d.type, d.text));
   }
-  void ensureXrayOnAllowedServers(u).catch(() => {});
+  await waitAutoIssue(u);
   const origin = reqOrigin(req as never);
   const token = String(req.params.token);
   // Профили — 1:1 с конфигами агрегированной подписки /sub/<t>/full, в том же порядке:
@@ -856,7 +881,7 @@ router.get('/sub/:token/meta.json', (req, res) => {
       };
     })(),
   });
-});
+}));
 
 // Резервный пул конкретного пользователя: base64-список ссылок аварийных серверов
 // (общий пул при «Приоритетном доступе» + личная резервная подписка). Формат тот же,
@@ -1660,6 +1685,11 @@ router.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
   if (!u) return res.status(404).json(err('not_found', 'Пользователь не найден.'));
   const r = patchUser(u, req.body ?? {});
   if (!r.ok) return res.status(400).json(err('validation', r.message));
+  // Разрешили новый сервер — выдаём Xray сразу, не дожидаясь обновления подписки и в обход
+  // 10-минутного антидребезга (25.12.2026). Только для карточки: «Применить ко всем» в группе
+  // не запускает выдачу пачкой (каждая выдача перезапускает Xray на сервере).
+  const before = new Set(u.allowedServers);
+  if (r.user && r.user.allowedServers.some((id) => !before.has(id))) void ensureXrayOnAllowedServers(r.user, { force: true }).catch(() => {});
   res.json(r.user);
 });
 

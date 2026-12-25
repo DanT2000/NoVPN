@@ -23,7 +23,7 @@ const { createApp } = await import('../src/app.js');
 const { relayXrayConfig, relayApplyScript, relayCheckScript, parseRelayCheck } = await import('../src/services/sshServer.js');
 const { relayRemark, cleanRelayName, cleanRelayIcon } = await import('@novpn/shared');
 const { db } = await import('../src/db.js');
-const { recheckDueRelays } = await import('../src/services/relays.js');
+const { recheckDueRelays, checkRelayAndSave } = await import('../src/services/relays.js');
 
 seedIfEmpty();
 
@@ -262,4 +262,17 @@ test('удалённый промежуточный сервер убирает�
   assert.equal(repo.relaysOnVia(viaId).length, 1);
   repo.dropRelaysVia(viaId);
   assert.equal(repo.getServer(exitId)!.relays!.length, 0);
+});
+
+test('панель не зашла на промежуточный по SSH — вход не объявляется сломанным', async () => {
+  const exit = repo.insertServer({ name: 'Выход-SSH', country: 'XX', host: 'exit-ssh.example.test', protocols: ['xray'], endpointOk: true });
+  const via = repo.insertServer({ name: 'Вход-SSH', country: 'XX', host: 'via-ssh.example.test', protocols: ['xray'], endpointOk: true });
+  repo.setServerRelays(exit.id, [{ id: 'r_ssh', viaServerId: via.id, port: 2099, enabled: true, createdAt: new Date().toISOString(), ok: true, error: null, checkedAt: null }]);
+  // В тестах SSH нет: проверка не состоится — как при потере пакетов на пути от панели.
+  const after = await checkRelayAndSave(repo.getServer(exit.id)!, 'r_ssh', { settle: true, settleMs: 1 });
+  const r = after!.relays!.find((x) => x.id === 'r_ssh')!;
+  assert.equal(r.ok, true, 'прежний «работает» сохраняется');
+  assert.equal(r.error, null);
+  assert.match(r.checkError ?? '', /Не удалось проверить/);
+  assert.ok(r.checkedAt, 'срок перепроверки сдвинут — не долбим сервер каждую минуту');
 });
