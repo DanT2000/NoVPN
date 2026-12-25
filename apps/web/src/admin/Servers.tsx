@@ -3,7 +3,7 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import type { Server, ServerRelay } from '@novpn/shared';
-import { ENTRY_KIND_TITLE, PROTOCOL_LABELS, RELAY_DEFAULT_ICON, RELAY_MAX, cleanRelayName, countryFlagOf, relayKind, relayRemark } from '@novpn/shared';
+import { ENTRY_KIND_TITLE, PROTOCOL_LABELS, RELAY_DEFAULT_ICON, RELAY_MAX, cleanRelayName, countryFlagOf, relayKind, relayRemark, relayVariantId } from '@novpn/shared';
 import { useApp } from '../store/AppStore';
 import { api } from '../api';
 import type { AddEntriesInput, ServerProxyConfig, EndpointConfigView } from '../api/types';
@@ -781,6 +781,50 @@ const ENTRY_PLACEHOLDER = [
   'https://продавец/подписка/…',
 ].join('\n');
 
+/** Варианты входов сервера для выбора основного пути: id варианта и как он называется у людей. */
+function pathOptions(server: Server, servers: Server[]): Array<{ id: string; title: string; note: string }> {
+  const out: Array<{ id: string; title: string; note: string }> = [];
+  for (const r of server.relays ?? []) {
+    const hidden = r.enabled ? '' : ' · скрыт, людям не выдаётся';
+    if (relayKind(r) === 'sub') {
+      for (const it of r.items ?? []) {
+        out.push({ id: relayVariantId(r.id, it.key), title: relayRemark(server, { icon: r.icon }, it.name || it.host), note: (it.ok === false ? ' · ✗ не отвечает' : '') + hidden });
+      }
+      continue;
+    }
+    out.push({ id: r.id, title: relayRemark(server, r, entryViaName(r, servers)), note: (r.ok === false ? ' · ✗ не работает' : '') + hidden });
+  }
+  return out;
+}
+
+/** Основной путь к серверу: каким путём приложение NoVPN подключается, пока человек сам
+ *  не выбрал (26.12.2026, владелец: «какой по умолчанию путь, а там люди выберут сами»). */
+function DefaultPathPick({ server, servers, busy, onPick }: { server: Server; servers: Server[]; busy: boolean; onPick: (path: string | null) => void }) {
+  const opts = pathOptions(server, servers);
+  const cur = server.defaultPath ?? '';
+  const missing = cur !== '' && !opts.some((o) => o.id === cur);
+  return (
+    <div className="card stack" style={{ padding: '10px 12px', gap: 6 }}>
+      <b className="body">Основной путь для людей</b>
+      <select className="select" value={missing ? '__gone' : cur} disabled={busy} onChange={(e) => onPick(e.target.value === '' || e.target.value === '__gone' ? null : e.target.value)}>
+        <option value="">Напрямую к «{server.name}»</option>
+        {opts.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.title}
+            {o.note}
+          </option>
+        ))}
+        {missing ? <option value="__gone">Вход убран — сейчас напрямую</option> : null}
+      </select>
+      <div className="small muted">
+        Приложение NoVPN на компьютере подключается к «{server.name}» этим путём, пока человек сам не выбрал путь в «Подключении» — его выбор главнее.
+        Адрес для сайтов и нейросетей не меняется: меняется только дорога до сервера. Если основной путь не работает, приложение само пойдёт к этому
+        же серверу напрямую, а когда путь оживёт — вернётся. На телефоне и в Happ входы — отдельные строки в списке серверов, их выбирают вручную.
+      </div>
+    </div>
+  );
+}
+
 function RelayPanel({ server }: { server: Server }) {
   const { data, showToast, showConfirm, reload } = useApp();
   const servers = data?.servers ?? [];
@@ -878,6 +922,20 @@ function RelayPanel({ server }: { server: Server }) {
       </div>
       {offline && relays.length === 0 ? (
         <div className="notice notice-amber small">Сейчас с «{server.name}» нет связи. Если его адрес блокируют, добавьте вход — людям хватит обновить подписку.</div>
+      ) : null}
+      {relays.length > 0 ? (
+        <DefaultPathPick
+          server={server}
+          servers={servers}
+          busy={busy !== null}
+          onPick={(path) =>
+            void run('default', async () => {
+              await api.setServerDefaultPath(server.id, path);
+              const t = path ? pathOptions(server, servers).find((o) => o.id === path)?.title : null;
+              return t ? `Основной путь: «${t}». Приложения возьмут его при следующем обновлении подписки` : 'Основной путь: напрямую';
+            })
+          }
+        />
       ) : null}
 
       {relays.map((r, idx) => {

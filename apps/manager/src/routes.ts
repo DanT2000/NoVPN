@@ -13,7 +13,7 @@ import type {
   User,
 } from '@novpn/shared';
 import type { AdmitVerdict } from './lib/devices.js';
-import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, parseGroupRuleKeys, pickGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf, entryOutbound, entryProxyUrl, entryDefaultLabel, parseEntryLines, relayKind, RELAY_MAX, ENTRY_KIND_TITLE } from '@novpn/shared';
+import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, parseGroupRuleKeys, pickGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf, entryOutbound, entryProxyUrl, entryDefaultLabel, parseEntryLines, relayKind, relayVariantIds, RELAY_MAX, ENTRY_KIND_TITLE } from '@novpn/shared';
 import type { ProxyFallback, GroupRules, GroupApplyPreview, Server, ServerRelay, EntryProxyScheme } from '@novpn/shared';
 import { config } from './config.js';
 import { requireAdmin, requireUserOrAdmin } from './middleware/auth.js';
@@ -688,6 +688,9 @@ function buildUserXrayFull(
   };
   // Приложениям NoVPN — вход как есть: у них свой разбор прокси и ссылок (как «Входы»).
   if (via?.entryUrl) novpn.via = { kind: via.kind, url: via.entryUrl, label: via.label };
+  // Основной путь к серверу (админ выбрал у сервера): приложение NoVPN ходит им, пока
+  // человек сам не выбрал путь. Адрес выхода тот же.
+  if (via && srv?.defaultPath === via.relayId) novpn.primary = true;
   return (
     buildWhitelistXrayConfig(links, repo.brandName(), proxies, title, domains, cfg.lanAccess, disableWhitelist, {
       direction: cfg.smartDirection,
@@ -856,6 +859,8 @@ router.get('/sub/:token/meta.json', safeAsync(async (req, res) => {
         remark: mode === 'smart' ? `${baseRemark} · Умная маршрутизация` : baseRemark,
         // Умный профиль — рекомендуемый; полный — по явному желанию человека.
         recommended: mode === 'smart',
+        // Основной путь к серверу (см. novpn.primary в /full).
+        ...(via && srv.defaultPath === via.variantId ? { primaryPath: true } : {}),
         protocols: srv.protocols,
         online,
         subLink: `${origin}/sub/${token}/server/${srv.id}/full${q ? `?${q}` : ''}`,
@@ -2876,6 +2881,25 @@ router.put('/api/admin/servers/:id/relays-order', requireAdmin, (req, res) => {
   res.json({ ok: true, server });
 });
 
+// Основной путь к серверу для людей (1.9.0): один из вариантов входа или «напрямую» (null).
+// Приложение NoVPN подключается им, пока человек сам не выбрал путь; выбор человека главнее.
+router.put('/api/admin/servers/:id/default-path', requireAdmin, (req, res) => {
+  const exit = repo.getServer(req.params.id!);
+  if (!exit) return res.status(404).json(err('not_found', 'Сервер не найден.'));
+  const raw = req.body?.path;
+  const path = raw == null || raw === '' ? null : String(raw);
+  if (path && !relayVariantIds(exit.relays ?? []).includes(path))
+    return res.status(400).json(err('validation', 'Такого входа у сервера нет — обновите страницу.'));
+  const server = repo.setServerDefaultPath(exit.id, path);
+  const title = path ? (() => {
+    const [rid] = path.split('.');
+    const r = (exit.relays ?? []).find((x) => x.id === rid);
+    return r ? relayTitle(r) : 'через вход';
+  })() : 'напрямую';
+  repo.addLog(`Основной путь к «${exit.name}»: ${title}`);
+  res.json({ ok: true, server });
+});
+
 router.post('/api/admin/servers/:id/relays/:rid/check', requireAdmin, async (req, res) => {
   const exit = repo.getServer(req.params.id!);
   if (!exit) return res.status(404).json(err('not_found', 'Сервер не найден.'));
@@ -3652,9 +3676,12 @@ router.get('/api/admin/traffic', requireAdmin, (req, res) => {
     who: repo.getTrafficWho(from, to, serverId),
   });
 });
-router.get('/api/admin/health', requireAdmin, (_req, res) => {
+router.get('/api/admin/health', requireAdmin, (req, res) => {
   // Последняя нагрузка по каждому серверу — чтобы «здоровье» отвечало не только
-  // «работает или нет», но и «что с ним сейчас».
+  // «работает или нет», но и «что с ним сейчас»; плюс средняя и пиковая за
+  // выбранный период (24 ч / неделя / месяц — просьба владельца 26.12.2026:
+  // мгновенное «сейчас» и пик мало говорят, нужна средняя).
+  const hours = Math.min(24 * 30, Math.max(1, Number(req.query.hours) || 24));
   const latest = repo.getLatestServerMetrics();
   const servers = repo.listServers().map((s) => {
     const online = s.agent === 'online';
@@ -3672,13 +3699,21 @@ router.get('/api/admin/health', requireAdmin, (_req, res) => {
             memUsed: m.memUsed, memTotal: m.memTotal,
             diskUsed: m.diskUsed, diskTotal: m.diskTotal,
             uptimeSec: m.uptimeSec,
-            // Сеть: сейчас и пик за сутки — видно, доходят ли всплески до потолка канала.
-            net: repo.getServerNetRates(s.id, 24 * 3600000),
+            // Сеть сейчас + средняя и пик за период — видно и обычную нагрузку,
+            // и доходят ли всплески до потолка канала.
+            ...(() => {
+              const now = repo.getServerNetNow(s.id);
+              const sum = repo.getServerLoadSummary(s.id, hours * 3600000);
+              return {
+                net: { rxBps: now.rxBps, txBps: now.txBps, avgRxBps: sum.avgRxBps, avgTxBps: sum.avgTxBps, peakRxBps: sum.peakRxBps, peakTxBps: sum.peakTxBps },
+                period: { hours, samples: sum.samples, cpuAvg: sum.cpuAvg, cpuPeak: sum.cpuPeak, memAvgPct: sum.memAvgPct },
+              };
+            })(),
           }
         : null,
     };
   });
-  res.json({ servers });
+  res.json({ hours, servers });
 });
 
 // Ряд нагрузки одного сервера (графики CPU/ОЗУ/диск/сеть). Скорость сети считаем
@@ -3703,7 +3738,8 @@ router.get('/api/admin/servers/:id/metrics', requireAdmin, (req, res) => {
       netTxBps: prev ? rate(r.netTx, prev.netTx) : 0,
     };
   });
-  res.json({ serverId: s.id, name: s.name, hours, series });
+  // Средняя и пик за весь период — считаем по всем снимкам, а не по сжатым корзинам графика.
+  res.json({ serverId: s.id, name: s.name, hours, series, summary: repo.getServerLoadSummary(s.id, hours * 3600000) });
 });
 
 // ── admin: обновление самой панели (только вручную) ──

@@ -88,3 +88,17 @@ export function relayItemKey(url: string): string {
 /** Вариант входа в подписке: `входId` или `входId.ключСервера` (у подписки-входа). Идёт в
  *  serverId варианта («выход~вариант») и в `?via=`. */
 export const relayVariantId = (relayId: string, itemKey?: string | null): string => (itemKey ? `${relayId}.${itemKey}` : relayId);
+
+/** Все варианты входов сервера (id как в `relayVariantId`): у подписки-входа — по серверу
+ *  из неё, у остальных — сам вход. Для выбора основного пути и его проверки. */
+export function relayVariantIds(relays: ReadonlyArray<ServerRelay>): string[] {
+  const out: string[] = [];
+  for (const r of relays) {
+    if (relayKind(r) === 'sub') for (const it of r.items ?? []) out.push(relayVariantId(r.id, it.key));
+    else out.push(r.id);
+  }
+  return out;
+}
+
+/** Вариант относится ко входу `relayId` (сам вход или сервер его подписки). */
+export const variantOfRelay = (variantId: string, relayId: string): boolean => variantId === relayId || variantId.startsWith(`${relayId}.`);

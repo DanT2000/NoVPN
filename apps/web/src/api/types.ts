@@ -347,6 +347,8 @@ export interface ApiClient {
   addEntries(id: string, input: AddEntriesInput): Promise<{ ok: boolean; server: Server; added: number; messages: string[] }>;
   /** Порядок входов (в нём варианты стоят в подписке и пути — в приложении). */
   orderRelays(id: string, ids: string[]): Promise<{ ok: boolean; server: Server }>;
+  /** Основной путь к серверу для людей: id варианта входа или null — напрямую. */
+  setServerDefaultPath(id: string, path: string | null): Promise<{ ok: boolean; server: Server }>;
   removeRelay(id: string, relayId: string): Promise<{ ok: boolean; server: Server; warning: string | null }>;
   checkRelay(id: string, relayId: string): Promise<{ ok: boolean; server: Server }>;
 
@@ -406,12 +408,13 @@ export interface ApiClient {
 
   // ── admin: графики истории + здоровье серверов ──
   getStats(days: number): Promise<{ days: number; series: StatsPoint[] }>;
-  getHealth(): Promise<{ servers: ServerHealth[] }>;
+  /** Здоровье серверов; средняя и пиковая нагрузка — за последние `hours` часов (по умолчанию 24). */
+  getHealth(hours?: number): Promise<{ hours?: number; servers: ServerHealth[] }>;
   /** Расход с разбивкой «кто израсходовал» за час/день/диапазон (опционально по серверу).
    *  from/to — час (YYYY-MM-DDTHH) или день (YYYY-MM-DD); by — группировка ряда. */
   getTraffic(p: { from?: string; to?: string; serverId?: string | null; by?: 'hour' | 'day' }): Promise<TrafficBreakdown>;
   /** Ряд нагрузки одного сервера (ЦП/ОЗУ/диск/сеть) за последние N часов. */
-  getServerMetrics(id: string, hours: number): Promise<{ serverId: string; name: string; hours: number; series: ServerMetricPoint[] }>;
+  getServerMetrics(id: string, hours: number): Promise<{ serverId: string; name: string; hours: number; series: ServerMetricPoint[]; summary?: ServerLoadSummary }>;
   /** Есть ли новая версия панели на GitHub. */
   getPanelUpdate(): Promise<PanelUpdateState>;
   /** Запустить обновление панели (панель перезапустится). */
@@ -521,8 +524,22 @@ export interface ServerLoad {
   diskUsed: number;
   diskTotal: number;
   uptimeSec: number;
-  /** Сеть: сейчас и пик за сутки (байт/с) — видно, доходят ли всплески до потолка канала. */
-  net: { rxBps: number; txBps: number; peakRxBps: number; peakTxBps: number };
+  /** Сеть, байт/с: сейчас, в среднем и пик за период — видно и обычную нагрузку, и доходят ли всплески до потолка канала. */
+  net: { rxBps: number; txBps: number; avgRxBps?: number; avgTxBps?: number; peakRxBps: number; peakTxBps: number };
+  /** ЦП/ОЗУ за период (часы — как запрошено в getHealth). Нет у старой панели. */
+  period?: { hours: number; samples: number; cpuAvg: number; cpuPeak: number; memAvgPct: number };
+}
+
+/** Нагрузка за период по всем снимкам (не по сжатым корзинам графика). */
+export interface ServerLoadSummary {
+  samples: number;
+  cpuAvg: number;
+  cpuPeak: number;
+  memAvgPct: number;
+  avgRxBps: number;
+  avgTxBps: number;
+  peakRxBps: number;
+  peakTxBps: number;
 }
 
 export type { Device };

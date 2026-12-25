@@ -50,6 +50,7 @@ import type {
   TrafficBreakdown,
   PanelUpdateState,
   ServerMetricPoint,
+  ServerLoadSummary,
   UpdateUserPatch,
 } from '../types';
 
@@ -186,6 +187,7 @@ export const httpApi: ApiClient = {
   addEntries: (id: string, input: AddEntriesInput) =>
     req<{ ok: boolean; server: Server; added: number; messages: string[] }>('POST', `/api/admin/servers/${id}/entries`, input),
   orderRelays: (id: string, ids: string[]) => req<{ ok: boolean; server: Server }>('PUT', `/api/admin/servers/${id}/relays-order`, { ids }),
+  setServerDefaultPath: (id: string, path: string | null) => req<{ ok: boolean; server: Server }>('PUT', `/api/admin/servers/${id}/default-path`, { path }),
   removeRelay: (id: string, relayId: string) =>
     req<{ ok: boolean; server: Server; warning: string | null }>('DELETE', `/api/admin/servers/${id}/relays/${encodeURIComponent(relayId)}`),
   checkRelay: (id: string, relayId: string) =>
@@ -234,7 +236,7 @@ export const httpApi: ApiClient = {
   deleteAppFile: (appId, platform) => req<AppClient>('DELETE', `/api/admin/apps/${appId}/${encodeURIComponent(platform)}/file`),
   saveSettings: (input: AppSettings) => req<AppSettings>('PUT', '/api/admin/settings', input),
   getStats: (days: number) => req<{ days: number; series: StatsPoint[] }>('GET', `/api/admin/stats?days=${days}`),
-  getHealth: () => req<{ servers: ServerHealth[] }>('GET', '/api/admin/health'),
+  getHealth: (hours?: number) => req<{ hours?: number; servers: ServerHealth[] }>('GET', `/api/admin/health${hours ? `?hours=${hours}` : ''}`),
   getTraffic: (p) => {
     const q = new URLSearchParams();
     if (p.from) q.set('from', p.from);
@@ -244,7 +246,7 @@ export const httpApi: ApiClient = {
     return req<TrafficBreakdown>('GET', `/api/admin/traffic?${q.toString()}`);
   },
   getServerMetrics: (id, hours) =>
-    req<{ serverId: string; name: string; hours: number; series: ServerMetricPoint[] }>('GET', `/api/admin/servers/${id}/metrics?hours=${hours}`),
+    req<{ serverId: string; name: string; hours: number; series: ServerMetricPoint[]; summary?: ServerLoadSummary }>('GET', `/api/admin/servers/${id}/metrics?hours=${hours}`),
   getPanelUpdate: () => req<PanelUpdateState>('GET', '/api/admin/panel/update'),
   runPanelUpdate: () => req<{ ok: boolean; status: number; version: string }>('POST', '/api/admin/panel/update'),
 

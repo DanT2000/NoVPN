@@ -201,6 +201,41 @@ test('старое приложение NoVPN и ссылки для чужих 
   assert.equal((await fetch(`${base}/sub/${token}/server/${exitId}/full?via=r_px`, { headers: NEW_WIN })).status, 200);
 });
 
+test('основной путь (1.9.0): вариант помечен в /full и meta.json, вход убран — снова напрямую', async () => {
+  setProxyEntry();
+  repo.setServerDefaultPath(exitId, 'r_px');
+  const m = await meta(NEW_WIN);
+  assert.deepEqual(m.profiles.map((p) => p.primaryPath ?? false), [false, false, true, true]);
+  const cfgs = await full(NEW_WIN);
+  assert.deepEqual(cfgs.map((c) => c.meta.novpn.primary ?? false), [false, false, true, true]);
+  // Пер-серверная подписка варианта — тоже с отметкой.
+  const one = await (await fetch(`${base}/sub/${token}/server/${exitId}/full?via=r_px`, { headers: NEW_WIN })).json();
+  assert.equal((Array.isArray(one) ? one[0] : one).meta.novpn.primary, true);
+  // Вход выключен — варианта нет, отметить нечего: приложение пойдёт напрямую.
+  setProxyEntry({ enabled: false });
+  assert.equal((await full(NEW_WIN)).some((c) => c.meta.novpn.primary), false);
+  // Вход убран совсем — основной путь сбрасывается.
+  repo.setServerRelays(exitId, []);
+  assert.equal(repo.getServer(exitId)!.defaultPath, null);
+  // Порядок входов поменяли — основной путь остаётся.
+  setProxyEntry();
+  repo.setServerDefaultPath(exitId, 'r_px');
+  repo.setServerRelays(exitId, [...repo.getServer(exitId)!.relays!]);
+  assert.equal(repo.getServer(exitId)!.defaultPath, 'r_px');
+  repo.setServerDefaultPath(exitId, null);
+});
+
+test('варианты входов сервера: подписка-вход — по серверу из неё', () => {
+  const ids = shared.relayVariantIds([
+    { id: 'a', kind: 'proxy', viaServerId: '', port: 0, enabled: true, createdAt: '' },
+    { id: 'b', kind: 'sub', viaServerId: '', port: 0, enabled: true, createdAt: '', items: [{ key: 'k1' }, { key: 'k2' }] as any },
+    { id: 'c', viaServerId: 'srv', port: 2053, enabled: false, createdAt: '' },
+  ]);
+  assert.deepEqual(ids, ['a', 'b.k1', 'b.k2', 'c']);
+  assert.equal(shared.variantOfRelay('b.k1', 'b'), true);
+  assert.equal(shared.variantOfRelay('bb', 'b'), false);
+});
+
 test('Happ получает вариант-цепочку в /full', async () => {
   setProxyEntry();
   const cfgs = await full(HAPP);

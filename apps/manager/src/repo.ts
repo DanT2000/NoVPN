@@ -36,7 +36,7 @@ import type {
   GroupRules,
   UserGroup,
 } from '@novpn/shared';
-import { relayKind, relayRemark, relayVariantId } from '@novpn/shared';
+import { relayKind, relayRemark, relayVariantId, variantOfRelay } from '@novpn/shared';
 import { config } from './config.js';
 import { db, getSetting, setSetting } from './db.js';
 import { analyzeShape } from './lib/routingJson.js';
@@ -1918,7 +1918,25 @@ export function buildDailyDigest(nowMs = Date.now()): string {
   lines.push(`• Серверы онлайн: ${online} из ${servers}`);
   lines.push(`• Ошибки за сутки: ${errors}${errors > 0 ? ' ⚠️' : ' ✅'}`);
   lines.push(`• Всего с начала учёта: ${total.toFixed(0)} ГБ`);
+  // Нагрузка за сутки: средняя и пик по каждому серверу (просьба владельца —
+  // «среднее за сутки в сводку»; мгновенные всплески без средней пугают зря).
+  const load = (db.prepare('SELECT id, name FROM servers ORDER BY name').all() as Array<{ id: string; name: string }>)
+    .map((s) => ({ name: s.name, l: getServerLoadSummary(s.id, 86400000) }))
+    .filter((x) => x.l.samples > 1);
+  if (load.length) {
+    lines.push('');
+    lines.push('Нагрузка за сутки (в среднем, в скобках — пик):');
+    for (const { name, l } of load) {
+      lines.push(`  ${name}: ЦП ${Math.round(l.cpuAvg)}% (${Math.round(l.cpuPeak)}%) · сеть ${mbitTxt(l.avgTxBps)} (${mbitTxt(l.peakTxBps)}) Мбит/с`);
+    }
+  }
   return lines.join('\n');
+}
+
+/** Мбит/с из байт/с, коротко: 0.4 / 3.2 / 41. */
+function mbitTxt(bps: number): string {
+  const v = (bps * 8) / 1e6;
+  return v >= 10 ? String(Math.round(v)) : v.toFixed(1);
 }
 
 /** Порог «необычного» расхода: меньше этого за сутки не тревожим, как бы ни было неравно. */
@@ -2349,23 +2367,71 @@ export function getServerMetrics(serverId: string, sinceMs: number): ServerMetri
     .all(serverId, since) as ServerMetricSample[];
 }
 
-/** Текущая и ПИКОВАЯ скорость сети сервера за период — по дельтам накопительных
- *  счётчиков между соседними снимками. Пик нужен, чтобы понять, упирается ли канал
- *  (если всплески доходят до потолка тарифа — пора расширяться). */
-export function getServerNetRates(serverId: string, sinceMs: number): { rxBps: number; txBps: number; peakRxBps: number; peakTxBps: number } {
-  const rows = getServerMetrics(serverId, sinceMs);
-  let rx = 0, tx = 0, peakRx = 0, peakTx = 0;
-  for (let i = 1; i < rows.length; i++) {
-    const a = rows[i - 1]!, b = rows[i]!;
-    const dt = (new Date(b.at).getTime() - new Date(a.at).getTime()) / 1000;
-    // Счётчик обнулился (перезагрузка) — эту пару пропускаем, не рисуем фантом.
-    if (dt <= 0 || b.netRx < a.netRx || b.netTx < a.netTx) continue;
-    rx = (b.netRx - a.netRx) / dt;
-    tx = (b.netTx - a.netTx) / dt;
-    if (rx > peakRx) peakRx = rx;
-    if (tx > peakTx) peakTx = tx;
-  }
-  return { rxBps: Math.round(rx), txBps: Math.round(tx), peakRxBps: Math.round(peakRx), peakTxBps: Math.round(peakTx) };
+/** Нагрузка сервера за период одним запросом: средняя и пиковая (ЦП, ОЗУ, сеть).
+ *  Сеть в среднем = байты за период / время (по дельтам счётчиков), а не среднее
+ *  мгновенных скоростей — так пропуски снимков не искажают итог. Пары с обнулённым
+ *  счётчиком (перезагрузка) пропускаем. Считается в SQL: за месяц это ~43 тыс.
+ *  снимков на сервер, тащить их в JS ради трёх чисел незачем. */
+export interface ServerLoadSummary {
+  samples: number;
+  cpuAvg: number;
+  cpuPeak: number;
+  memAvgPct: number;
+  avgRxBps: number;
+  avgTxBps: number;
+  peakRxBps: number;
+  peakTxBps: number;
+}
+export function getServerLoadSummary(serverId: string, sinceMs: number): ServerLoadSummary {
+  const since = new Date(Date.now() - sinceMs).toISOString();
+  const r = db
+    .prepare(
+      `WITH r AS (
+         SELECT at, cpu_pct, mem_used, mem_total, net_rx, net_tx,
+                (julianday(at) - julianday(LAG(at) OVER w)) * 86400.0 AS dt,
+                net_rx - LAG(net_rx) OVER w AS drx,
+                net_tx - LAG(net_tx) OVER w AS dtx
+           FROM server_metrics WHERE server_id = ? AND at >= ?
+         WINDOW w AS (ORDER BY at)
+       ), ok AS (SELECT * FROM r WHERE dt > 0 AND drx >= 0 AND dtx >= 0)
+       SELECT (SELECT COUNT(*) FROM r) AS samples,
+              (SELECT AVG(cpu_pct) FROM r) AS cpuAvg,
+              (SELECT MAX(cpu_pct) FROM r) AS cpuPeak,
+              (SELECT AVG(CASE WHEN mem_total > 0 THEN 100.0 * mem_used / mem_total END) FROM r) AS memAvgPct,
+              (SELECT SUM(dt) FROM ok) AS sumDt,
+              (SELECT SUM(drx) FROM ok) AS sumRx,
+              (SELECT SUM(dtx) FROM ok) AS sumTx,
+              (SELECT MAX(drx / dt) FROM ok) AS peakRx,
+              (SELECT MAX(dtx / dt) FROM ok) AS peakTx`,
+    )
+    .get(serverId, since) as {
+    samples: number; cpuAvg: number | null; cpuPeak: number | null; memAvgPct: number | null;
+    sumDt: number | null; sumRx: number | null; sumTx: number | null; peakRx: number | null; peakTx: number | null;
+  };
+  const dt = r.sumDt ?? 0;
+  const r1 = (v: number | null) => Math.round((v ?? 0) * 10) / 10;
+  return {
+    samples: r.samples,
+    cpuAvg: r1(r.cpuAvg),
+    cpuPeak: r1(r.cpuPeak),
+    memAvgPct: r1(r.memAvgPct),
+    avgRxBps: dt > 0 ? Math.round((r.sumRx ?? 0) / dt) : 0,
+    avgTxBps: dt > 0 ? Math.round((r.sumTx ?? 0) / dt) : 0,
+    peakRxBps: Math.round(r.peakRx ?? 0),
+    peakTxBps: Math.round(r.peakTx ?? 0),
+  };
+}
+
+/** Скорость сети по двум последним снимкам — «сейчас». */
+export function getServerNetNow(serverId: string): { rxBps: number; txBps: number } {
+  const rows = db
+    .prepare('SELECT at, net_rx AS netRx, net_tx AS netTx FROM server_metrics WHERE server_id=? ORDER BY at DESC LIMIT 2')
+    .all(serverId) as Array<{ at: string; netRx: number; netTx: number }>;
+  if (rows.length < 2) return { rxBps: 0, txBps: 0 };
+  const [b, a] = [rows[0]!, rows[1]!];
+  const dt = (new Date(b.at).getTime() - new Date(a.at).getTime()) / 1000;
+  if (dt <= 0 || b.netRx < a.netRx || b.netTx < a.netTx) return { rxBps: 0, txBps: 0 };
+  return { rxBps: Math.round((b.netRx - a.netRx) / dt), txBps: Math.round((b.netTx - a.netTx) / dt) };
 }
 
 /** Последний снимок по каждому серверу — для списка «здоровье серверов». */
@@ -2552,7 +2618,15 @@ export function subscriptionXrayEntries(userId: string, onlyServerId?: string): 
 // такой-то». Промежуточный сервер ничего не знает о людях — только пересылает TCP.
 
 export function setServerRelays(id: string, relays: ServerRelay[]): Server | null {
-  return updateServerFields(id, { relays: JSON.stringify(relays) });
+  // Основной путь через вход, которого больше нет, — снова «напрямую».
+  const cur = getServer(id)?.defaultPath ?? null;
+  const keep = cur && relays.some((r) => variantOfRelay(cur, r.id));
+  return updateServerFields(id, { relays: JSON.stringify(relays), ...(cur && !keep ? { default_path: null } : {}) });
+}
+
+/** Основной путь к серверу для людей: id варианта входа или null — напрямую. */
+export function setServerDefaultPath(id: string, variantId: string | null): Server | null {
+  return updateServerFields(id, { default_path: variantId });
 }
 
 /** Все перенаправления, которые держит промежуточный сервер (по всем серверам-выходам). */

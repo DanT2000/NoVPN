@@ -515,6 +515,12 @@ export const mockApi: ApiClient = {
     s.relays = ids.map((x) => byId.get(x)!).filter(Boolean);
     return { ok: true, server: clone(s) };
   },
+  async setServerDefaultPath(id: string, path: string | null) {
+    await wait(150);
+    const s = state.servers.find((x) => x.id === id)!;
+    s.defaultPath = path;
+    return { ok: true, server: clone(s) };
+  },
   async updateRelay(id: string, relayId: string, patch: { enabled?: boolean; userIds?: string[] | null; name?: string; icon?: string | null; label?: string }) {
     await wait(200);
     const s = state.servers.find((x) => x.id === id)!;
@@ -933,9 +939,20 @@ export const mockApi: ApiClient = {
         netTxBps: Math.round(4e6 + 60e6 * w * Math.abs(Math.sin(i * 0.23))),
       };
     });
-    return { serverId: id, name: state.servers.find((s) => s.id === id)?.name ?? id, hours, series };
+    const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+    const summary = {
+      samples: series.length,
+      cpuAvg: Math.round(avg(series.map((p) => p.cpuPct)) * 10) / 10,
+      cpuPeak: Math.max(0, ...series.map((p) => p.cpuPct)),
+      memAvgPct: Math.round(avg(series.map((p) => (p.memUsed / p.memTotal) * 100)) * 10) / 10,
+      avgRxBps: Math.round(avg(series.map((p) => p.netRxBps))),
+      avgTxBps: Math.round(avg(series.map((p) => p.netTxBps))),
+      peakRxBps: Math.max(0, ...series.map((p) => p.netRxBps)),
+      peakTxBps: Math.max(0, ...series.map((p) => p.netTxBps)),
+    };
+    return { serverId: id, name: state.servers.find((s) => s.id === id)?.name ?? id, hours, series, summary };
   },
-  async getHealth() {
+  async getHealth(hours = 24) {
     await wait(200);
     const servers = state.servers.map((s, i) => {
       const online = s.agent === 'online';
@@ -953,12 +970,13 @@ export const mockApi: ApiClient = {
               diskUsed: [11e9, 27e9, 6e9][i % 3]!,
               diskTotal: 40e9,
               uptimeSec: [864000, 172800, 43200][i % 3]!,
-              net: { rxBps: 3.2e6, txBps: 41e6, peakRxBps: 12e6, peakTxBps: 118e6 },
+              net: { rxBps: 3.2e6, txBps: 41e6, avgRxBps: 2.1e6, avgTxBps: 19e6, peakRxBps: 12e6, peakTxBps: 118e6 },
+              period: { hours, samples: hours * 60, cpuAvg: [9.8, 27.4, 5.1][i % 3]!, cpuPeak: [61, 93, 22][i % 3]!, memAvgPct: [28, 61, 21][i % 3]! },
             }
           : null,
       };
     });
-    return { servers };
+    return { hours, servers };
   },
 
   // ── канал обновлений NoVPN Desktop (in-memory) ──

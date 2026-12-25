@@ -567,6 +567,8 @@ for (const stmt of [
   'ALTER TABLE servers ADD COLUMN ssh_guard TEXT',
   // Входы через промежуточные серверы (каскад): ServerRelay[] JSON у сервера выхода; NULL = нет.
   'ALTER TABLE servers ADD COLUMN relays TEXT',
+  // Основной путь к серверу для людей (1.9.0): id варианта входа; NULL — напрямую.
+  'ALTER TABLE servers ADD COLUMN default_path TEXT',
   // «Полный доступ (без защиты)»: сервер не режет человеку российское, полный профиль —
   // в любом приложении.
   'ALTER TABLE users ADD COLUMN full_access INTEGER NOT NULL DEFAULT 0',

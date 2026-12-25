@@ -1,17 +1,17 @@
 // Графики нагрузки одного сервера: ЦП, ОЗУ, диск, сеть — за сутки/неделю/месяц.
 // Открывается кликом по серверу в «Здоровье серверов». Точка приходит раз в минуту,
-// за месяц это ~43 тысячи; сжимаем до ~120 корзин на график: проценты усредняем,
-// сеть берём по МАКСИМУМУ — иначе пики, ради которых всё и затевалось (хватает ли
-// канала), размазались бы в среднее.
+// за месяц это ~43 тысячи; сжимаем до ~120 корзин на график. Линии — по среднему
+// в корзине (обычная нагрузка) или по максимуму (пики: хватает ли канала и ЦП).
+// Подписи — средняя и пик за весь период: панель считает их по всем снимкам.
 
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { ServerMetricPoint } from '../api/types';
+import type { ServerLoadSummary, ServerMetricPoint } from '../api/types';
 import { LineChart, type Bar } from '../components/Chart';
 import { Chip } from '../components/ui';
 import { gb } from '../lib/format';
 
-const WINDOWS: Array<{ hours: number; label: string }> = [
+export const WINDOWS: Array<{ hours: number; label: string }> = [
   { hours: 24, label: '24 часа' },
   { hours: 24 * 7, label: 'Неделя' },
   { hours: 24 * 30, label: 'Месяц' },
@@ -40,36 +40,51 @@ function bucketize(pts: ServerMetricPoint[], pick: (p: ServerMetricPoint) => num
   return out;
 }
 
-export function ServerCharts({ serverId, name }: { serverId: string; name: string }) {
-  const [hours, setHours] = useState(24);
+/** Подпись периода в родительном падеже: «в среднем за сутки». */
+export const periodLabel = (hours: number) => (hours <= 24 ? 'за сутки' : hours <= 24 * 7 ? 'за неделю' : 'за месяц');
+
+export function ServerCharts({ serverId, name, hours, onHours }: { serverId: string; name: string; hours: number; onHours: (h: number) => void }) {
   const [pts, setPts] = useState<ServerMetricPoint[] | null>(null);
+  const [sum, setSum] = useState<ServerLoadSummary | null>(null);
+  // Как сжимать линии: по среднему в корзине или по максимуму (пики).
+  const [mode, setMode] = useState<'avg' | 'max'>('avg');
 
   useEffect(() => {
     let alive = true;
     setPts(null);
+    setSum(null);
     api
       .getServerMetrics(serverId, hours)
-      .then((r) => { if (alive) setPts(r.series); })
+      .then((r) => { if (alive) { setPts(r.series); setSum(r.summary ?? null); } })
       .catch(() => { if (alive) setPts([]); });
     return () => { alive = false; };
   }, [serverId, hours]);
 
   const pct = (u: number, t: number) => (t > 0 ? (u / t) * 100 : 0);
   const peak = (pick: (p: ServerMetricPoint) => number) => (pts && pts.length ? Math.max(...pts.map(pick)) : 0);
+  const mean = (pick: (p: ServerMetricPoint) => number) => (pts && pts.length ? pts.reduce((a, p) => a + pick(p), 0) / pts.length : 0);
   const last = pts && pts.length ? pts[pts.length - 1]! : null;
+  // Средняя/пик — из сводки панели (по всем снимкам); старая панель её не шлёт — считаем по ряду.
+  const cpuAvg = sum ? sum.cpuAvg : mean((p) => p.cpuPct);
+  const cpuPeak = sum ? sum.cpuPeak : peak((p) => p.cpuPct);
+  const memAvg = sum ? sum.memAvgPct : mean((p) => pct(p.memUsed, p.memTotal));
+  const txAvg = sum ? sum.avgTxBps : mean((p) => p.netTxBps);
+  const txPeak = sum ? sum.peakTxBps : peak((p) => p.netTxBps);
+  const rxAvg = sum ? sum.avgRxBps : mean((p) => p.netRxBps);
+  const rxPeak = sum ? sum.peakRxBps : peak((p) => p.netRxBps);
 
   const charts: Array<{ title: string; note: string; bars: Bar[]; format: (v: number) => string }> = pts
     ? [
         {
           title: 'Процессор',
-          note: `сейчас ${last ? Math.round(last.cpuPct) : 0}% · пик ${Math.round(peak((p) => p.cpuPct))}%`,
-          bars: bucketize(pts, (p) => p.cpuPct, 'avg', hours),
+          note: `в среднем ${Math.round(cpuAvg)}% · пик ${Math.round(cpuPeak)}%`,
+          bars: bucketize(pts, (p) => p.cpuPct, mode, hours),
           format: (v) => `${Math.round(v)}%`,
         },
         {
           title: 'Память',
-          note: last ? `сейчас ${Math.round(pct(last.memUsed, last.memTotal))}% (${gb(last.memUsed / 1e9)} из ${gb(last.memTotal / 1e9)})` : '',
-          bars: bucketize(pts, (p) => pct(p.memUsed, p.memTotal), 'avg', hours),
+          note: last ? `в среднем ${Math.round(memAvg)}% · сейчас ${Math.round(pct(last.memUsed, last.memTotal))}% (${gb(last.memUsed / 1e9)} из ${gb(last.memTotal / 1e9)})` : '',
+          bars: bucketize(pts, (p) => pct(p.memUsed, p.memTotal), mode, hours),
           format: (v) => `${Math.round(v)}%`,
         },
         {
@@ -80,14 +95,14 @@ export function ServerCharts({ serverId, name }: { serverId: string; name: strin
         },
         {
           title: 'Сеть · отдача (к пользователям)',
-          note: `сейчас ${mbit(last?.netTxBps ?? 0)} · пик ${mbit(peak((p) => p.netTxBps))}`,
-          bars: bucketize(pts, (p) => (p.netTxBps * 8) / 1e6, 'max', hours),
+          note: `в среднем ${mbit(txAvg)} · пик ${mbit(txPeak)}`,
+          bars: bucketize(pts, (p) => (p.netTxBps * 8) / 1e6, mode, hours),
           format: (v) => `${v >= 10 ? Math.round(v) : v.toFixed(1)} Мбит/с`,
         },
         {
           title: 'Сеть · приём',
-          note: `сейчас ${mbit(last?.netRxBps ?? 0)} · пик ${mbit(peak((p) => p.netRxBps))}`,
-          bars: bucketize(pts, (p) => (p.netRxBps * 8) / 1e6, 'max', hours),
+          note: `в среднем ${mbit(rxAvg)} · пик ${mbit(rxPeak)}`,
+          bars: bucketize(pts, (p) => (p.netRxBps * 8) / 1e6, mode, hours),
           format: (v) => `${v >= 10 ? Math.round(v) : v.toFixed(1)} Мбит/с`,
         },
       ]
@@ -99,8 +114,11 @@ export function ServerCharts({ serverId, name }: { serverId: string; name: strin
         <span style={{ fontWeight: 600 }}>Нагрузка: {name}</span>
         <div className="chip-row">
           {WINDOWS.map((w) => (
-            <Chip key={w.hours} label={w.label} size="sm" active={hours === w.hours} onClick={() => setHours(w.hours)} />
+            <Chip key={w.hours} label={w.label} size="sm" active={hours === w.hours} onClick={() => onHours(w.hours)} />
           ))}
+          <span className="small muted" style={{ margin: '0 2px 0 8px' }}>линии:</span>
+          <Chip label="среднее" size="sm" active={mode === 'avg'} onClick={() => setMode('avg')} />
+          <Chip label="пики" size="sm" active={mode === 'max'} onClick={() => setMode('max')} />
         </div>
       </div>
       {pts === null ? (
@@ -124,7 +142,7 @@ export function ServerCharts({ serverId, name }: { serverId: string; name: strin
         </div>
       )}
       <div className="body small muted" style={{ marginTop: 10 }}>
-        Проценты усреднены по корзинам, сеть — по максимуму, чтобы пики не терялись. Точка снимается раз в минуту, поэтому всплеск короче минуты покажется чуть ниже реального.
+        Справа над графиком — средняя и пик {periodLabel(hours)} по всем снимкам. Линии сжаты до ~120 точек: «среднее» показывает обычную нагрузку, «пики» — максимум в каждом отрезке (упирается ли канал или процессор). Снимок раз в минуту, поэтому всплеск короче минуты покажется чуть ниже реального.
       </div>
     </div>
   );

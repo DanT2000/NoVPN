@@ -8,7 +8,7 @@ import { api } from '../api';
 import type { StatsPoint, ServerHealth, TrafficBreakdown } from '../api/types';
 import { Panel, Dot, ScreenHeader, Loading, Chip } from '../components/ui';
 import { BarChart, type Bar } from '../components/Chart';
-import { ServerCharts, mbit } from './ServerCharts';
+import { ServerCharts, mbit, periodLabel, WINDOWS as LOAD_WINDOWS } from './ServerCharts';
 import { statusOf } from '../lib/status';
 import { gb, rel, daysLeft } from '../lib/format';
 
@@ -129,6 +129,8 @@ export function Dashboard() {
   const [allDevices, setAllDevices] = useState(false);
   // Какой сервер раскрыт до графиков нагрузки в «Здоровье серверов».
   const [openServer, setOpenServer] = useState<string | null>(null);
+  // Период средней/пиковой нагрузки (24 ч / неделя / месяц) — общий для списка и графиков.
+  const [loadHours, setLoadHours] = useState(24);
 
   useEffect(() => {
     let alive = true;
@@ -137,9 +139,9 @@ export function Dashboard() {
   }, [win]);
   useEffect(() => {
     let alive = true;
-    api.getHealth().then((r) => { if (alive) setHealth(r.servers); }).catch(() => { if (alive) setHealth([]); });
+    api.getHealth(loadHours).then((r) => { if (alive) setHealth(r.servers); }).catch(() => { if (alive) setHealth((h) => h ?? []); });
     return () => { alive = false; };
-  }, []);
+  }, [loadHours]);
   // Кто израсходовал за выбранный день или диапазон (и по выбранному серверу).
   useEffect(() => {
     if (!selFrom || !selTo) { setWho(null); return; }
@@ -384,7 +386,14 @@ export function Dashboard() {
         {health && health.length > 0 ? (
           <Panel
             title="Здоровье серверов"
-            extra={<button type="button" style={linkBtn} onClick={() => goAdmin('servers')}>все →</button>}
+            extra={
+              <div className="chip-row" style={{ alignItems: 'center' }}>
+                {LOAD_WINDOWS.map((w) => (
+                  <Chip key={w.hours} label={w.label} size="sm" active={loadHours === w.hours} onClick={() => setLoadHours(w.hours)} />
+                ))}
+                <button type="button" style={linkBtn} onClick={() => goAdmin('servers')}>все →</button>
+              </div>
+            }
             bodyStyle={{ gap: 0 }}
           >
             {health.map((h) => {
@@ -413,15 +422,22 @@ export function Dashboard() {
                       </div>
                       {h.load ? (
                         <>
+                          {/* Главное — средняя за выбранный период (просьба владельца 26.12):
+                              мгновенное «сейчас» и пик сами по себе мало что говорят. */}
+                          {h.load.period ? (
+                            <div className="small muted mono" style={{ marginTop: 2 }}>
+                              {periodLabel(h.load.period.hours)} в среднем: ЦП {Math.round(h.load.period.cpuAvg)}% · ОЗУ {Math.round(h.load.period.memAvgPct)}% · сеть ↑ {mbit(h.load.net.avgTxBps ?? 0)} · ↓ {mbit(h.load.net.avgRxBps ?? 0)}
+                            </div>
+                          ) : null}
                           <div className="small muted mono" style={{ marginTop: 2 }}>
-                            ЦП {h.load.cpuPct}% · ОЗУ {memPct}% ({gb(h.load.memUsed / 1e9)}/{gb(h.load.memTotal / 1e9)}) ·{' '}
+                            пик{h.load.period ? `: ЦП ${Math.round(h.load.period.cpuPeak)}% ·` : ' за сутки:'} сеть ↑ {mbit(h.load.net.peakTxBps)} · ↓ {mbit(h.load.net.peakRxBps)}
+                          </div>
+                          <div className="small muted mono" style={{ marginTop: 2 }}>
+                            сейчас: ЦП {h.load.cpuPct}% · ОЗУ {memPct}% ({gb(h.load.memUsed / 1e9)}/{gb(h.load.memTotal / 1e9)}) · сеть ↑ {mbit(h.load.net.txBps)} · ↓ {mbit(h.load.net.rxBps)} ·{' '}
                             <span style={diskPct >= 90 ? { color: 'var(--red-fg)', fontWeight: 700 } : undefined}>
                               диск {diskPct}%
                             </span>{' '}
                             ({gb(h.load.diskUsed / 1e9)}/{gb(h.load.diskTotal / 1e9)}) · аптайм {Math.floor(h.load.uptimeSec / 86400)} д
-                          </div>
-                          <div className="small muted mono" style={{ marginTop: 2 }}>
-                            сеть ↑ {mbit(h.load.net.txBps)} · ↓ {mbit(h.load.net.rxBps)} · пик за сутки ↑ {mbit(h.load.net.peakTxBps)} · ↓ {mbit(h.load.net.peakRxBps)}
                           </div>
                         </>
                       ) : (
@@ -436,7 +452,7 @@ export function Dashboard() {
               );
             })}
             {openServer && health.some((h) => h.id === openServer) ? (
-              <ServerCharts serverId={openServer} name={health.find((h) => h.id === openServer)!.name} />
+              <ServerCharts serverId={openServer} name={health.find((h) => h.id === openServer)!.name} hours={loadHours} onHours={setLoadHours} />
             ) : null}
           </Panel>
         ) : null}
