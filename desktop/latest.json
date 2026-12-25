@@ -1,12 +1,12 @@
 {
   "product": "NoVPN Desktop",
-  "version": "0.3.55",
+  "version": "0.3.56",
   "channel": "stable",
   "mandatory": false,
   "minSupportedVersion": "0.1.0",
   "url": "https://vpn.appswire.ru/desktop/novpn.exe",
-  "sha256": "4f31c7148ffd8003cbb591f70e84f6879c51a837715c413c5f49bb3695c6b0b7",
-  "signature": "bMLLU6QyUl5ZyigAdjnqmwqzq7ca4XAePVryguIjcAbwIuDYOYgBH/G9FCrogpJPcTxzDCmpAEsKI7uN9ZviCw==",
-  "sizeBytes": 20001286,
-  "notes": "Исправлено: при блокировке при обрыве после обновления подписки или смены пути мог пропасть весь интернет до выкл/вкл — Windows давала адаптеру туннеля новый номер. Новое: входы от администратора — путь к тому же серверу через прокси или другой сервер, адрес выхода тот же."
+  "sha256": "e070f6c3639b051415e061e5e0ea58e0d5351bf191658abc9dcf29863a1d4b30",
+  "signature": "zdZCYuLcniK18qgiTa2jIJfPNVYTAmLAv9v7mcfBVXWlU8Q1uDyLhRReH5toFe0+nz4WdFjb5OzAjyvqz6M4AA==",
+  "sizeBytes": 20006297,
+  "notes": "Меньше лишних переключений: одна неудачная проверка больше не уводит с сервера — приложение быстро перепроверяет и уходит только после второго сбоя подряд. Второй профиль того же сервера («Полный VPN») больше не считается запасным сервером — такие переходы рвали все соединения. На выбранный сервер приложение возвращается после нескольких удачных проверок, а не с первой."
 }
