@@ -1,7 +1,7 @@
 // A6 — Серверы. Список серверов с метриками, редактированием и управлением выдачей.
 
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Server, ServerRelay } from '@novpn/shared';
 import { ENTRY_KIND_TITLE, PROTOCOL_LABELS, RELAY_DEFAULT_ICON, RELAY_MAX, cleanRelayName, countryFlagOf, relayKind, relayRemark, relayVariantId } from '@novpn/shared';
 import { useApp } from '../store/AppStore';
@@ -1653,11 +1653,17 @@ function ServerEditForm({ server, onClose, initialTab = 'main' }: { server: Serv
   const [country, setCountry] = useState(server.country ?? '');
   const [flagEmoji, setFlagEmoji] = useState(server.flagEmoji ?? '');
   const [vpnHost, setVpnHost] = useState(server.host);
-  const [sshPort, setSshPort] = useState('22');
-  const [sshUser, setSshUser] = useState('root');
+  // Порт и пользователь SSH в форму не подгружаются (как и секрет), поэтому поля пустые:
+  // пустое = «не менять». Раньше тут стояли 22/root и уезжали на сервер вместе с новым
+  // паролем — у сервера на другом порту/пользователе панель после этого теряла SSH.
+  const [sshPort, setSshPort] = useState('');
+  const [sshUser, setSshUser] = useState('');
   const [sshAuth, setSshAuth] = useState<'password' | 'key'>('password');
   const [secret, setSecret] = useState('');
   const [protocols, setProtocols] = useState<Proto[]>(server.protocols as Proto[]);
+  // Каким список компонентов был при открытии формы — чтобы при сохранении отправить
+  // только то, что админ сам переключил (см. onSave).
+  const protocolsAtOpen = useRef<Proto[]>(server.protocols as Proto[]);
   const [xPub, setXPub] = useState('');
   const [xSid, setXSid] = useState('');
   const [xSni, setXSni] = useState('');
@@ -1679,15 +1685,27 @@ function ServerEditForm({ server, onClose, initialTab = 'main' }: { server: Serv
       // безопасности) при любой правке — напр. смене названия. Бэкенд поля с undefined
       // не трогает, так что существующий SSH-доступ сохраняется.
       const sshCreds = secret.trim();
+      // Компоненты: отправляем только если админ сам переключил галочки, и накладываем его
+      // правку на ТЕКУЩИЙ список сервера. Пока форма открыта, список мог измениться
+      // («Установить прокси» добавляет http/https/socks5, «Удалить ПО» очищает) — прежний
+      // снимок, отправленный целиком, затирал это: установленные прокси пропадали из панели.
+      const was = protocolsAtOpen.current;
+      const added = protocols.filter((p) => !was.includes(p));
+      const removed = was.filter((p) => !protocols.includes(p));
+      const components =
+        added.length || removed.length
+          ? [...(server.protocols as Proto[]).filter((p) => !removed.includes(p)), ...added.filter((p) => !(server.protocols as Proto[]).includes(p))]
+          : undefined;
       await editServer(server.id, {
         name: name.trim() || server.name,
         country: country.trim() || null,
         flagEmoji: flagEmoji || null,
         vpnHost: vpnHost.trim() || server.host,
-        ...(sshCreds
-          ? { sshPort: parseInt(sshPort, 10) || 22, sshUser: sshUser.trim() || 'root', authMethod: sshAuth, secret: sshCreds }
-          : {}),
-        components: protocols,
+        // Порт и пользователь — только если их ввели (пустое = не менять); секрет — отдельно.
+        ...(sshPort.trim() ? { sshPort: parseInt(sshPort, 10) || 22 } : {}),
+        ...(sshUser.trim() ? { sshUser: sshUser.trim() } : {}),
+        ...(sshCreds ? { authMethod: sshAuth, secret: sshCreds } : {}),
+        ...(components ? { components } : {}),
         serverKeys,
       });
       showToast('Сервер изменён');
@@ -1763,8 +1781,8 @@ function ServerEditForm({ server, onClose, initialTab = 'main' }: { server: Serv
       <div style={pane('tech')}>
       <div className="grid-2">
         <Field label="Домен или IP (VPN-endpoint)"><input className="input mono" value={vpnHost} onChange={(e) => setVpnHost(e.target.value)} /></Field>
-        <Field label="SSH-порт"><input className="input" inputMode="numeric" value={sshPort} onChange={(e) => setSshPort(e.target.value.replace(/\D/g, ''))} /></Field>
-        <Field label="SSH-пользователь"><input className="input" name="ssh-user" autoComplete="off" value={sshUser} onChange={(e) => setSshUser(e.target.value)} /></Field>
+        <Field label="SSH-порт"><input className="input" inputMode="numeric" placeholder="не менять" value={sshPort} onChange={(e) => setSshPort(e.target.value.replace(/\D/g, ''))} /></Field>
+        <Field label="SSH-пользователь"><input className="input" name="ssh-user" autoComplete="off" placeholder="не менять" value={sshUser} onChange={(e) => setSshUser(e.target.value)} /></Field>
         <Field label="Способ входа по SSH">
           <div className="chip-row">
             <Chip label="Пароль" size="sm" active={sshAuth === 'password'} onClick={() => setSshAuth('password')} />

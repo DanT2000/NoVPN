@@ -102,9 +102,13 @@ test('сборка: верхний источник побеждает в кон
   assert.equal(res.conflicts[0]!.winner.action, 'direct', 'победил верхний источник');
   assert.equal(res.conflicts[0]!.losers.length, 1, 'источник с ТЕМ ЖЕ действием в проигравшие не попал');
 
-  // опубликованное содержимое = объединение без дублей (плюс встроенные правила)
+  // Опубликованное для наших приложений — ТОЛЬКО правила «в VPN» (плюс встроенные):
+  // приложения считают каждый пункт списком «→ VPN», и домены источника «напрямую»
+  // (only-top.ru и выигранный им shared.ru) там работали бы наоборот.
   const published = JSON.parse(repo.getRoutingContent('upstream') ?? '{}') as { items: string[] };
-  assert.deepEqual(published.items.filter((i) => !BUILTIN_VALUES.has(i)).sort(), ['only-mid.ru', 'only-top.ru', 'shared.ru']);
+  assert.deepEqual(published.items.filter((i) => !BUILTIN_VALUES.has(i)).sort(), ['only-mid.ru']);
+  // Встроенные «напрямую» (GitHub) остаются: в приложениях GitHub целиком идёт через VPN.
+  assert.ok(published.items.includes('github.com'), 'встроенный GitHub в списке приложений');
 });
 
 test('приоритет меняется перестановкой — победитель конфликта меняется без повторного скачивания', () => {

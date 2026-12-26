@@ -297,7 +297,9 @@ router.get('/sub/:token', safeAsync(async (req, res) => {
         appName: repo.brandName(),
         user: u,
         subUrl: `${base}/sub/${req.params.token}`,
-        apps: repo.listApps(),
+        // «Только приложение NoVPN»: чужие клиенты получили бы профиль-заглушку — не предлагаем
+        // их (как в кабинете, см. buildPublicBootstrap).
+        apps: u.appOnly ? repo.listApps().filter((a) => /novpn/i.test(a.client)) : repo.listApps(),
         configCount: links.length,
         whitelist: repo.getSettings().xrayWhitelist !== false,
       }),
@@ -939,6 +941,9 @@ router.get('/sub/:token/backup', (req, res) => {
   if (!u || !u.isActive) return res.status(404).send('');
   // Тот же гейт, что у основной подписки: истёкшему пользователю резерв не выдаём.
   if (u.expiresAt && new Date(u.expiresAt) < new Date()) return res.status(404).send('');
+  // И исчерпавшему лимит трафика — тоже: основная подписка ему конфигов уже не отдаёт,
+  // а резерв — это чужие серверы, доступ к которым панель отозвать не может.
+  if (u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb) return res.status(404).send('');
   // Клиент может запросить конкретную КОРЗИНУ: ?kind=whitelist|outage. Без параметра —
   // обе доступные (обратная совместимость со старыми клиентами, тянущими весь пул).
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'links');
@@ -985,9 +990,11 @@ router.delete('/sub/:token/backup/personal', (req, res) => {
 router.post('/sub/:token/diag', (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
   if (!u || !u.isActive) return res.status(404).json(err('not_found', 'Подписка не найдена.'));
-  // Режем до 100 СРАЗУ: addClientDiag хранит только последние 100, а тело (до 1 МБ JSON)
-  // могло нести десятки тысяч мелких объектов — незачем гонять их через map/filter.
-  const items = Array.isArray((req.body ?? {}).items) ? (req.body.items as unknown[]).slice(0, 100) : [];
+  // Режем СРАЗУ: тело (до 1 МБ JSON) могло нести десятки тысяч мелких объектов — незачем
+  // гонять их через map/filter. Берём ПОСЛЕДНИЕ записи: Android шлёт всё накопленное одним
+  // запросом (до 300, старые первыми) и по ответу 2xx помечает отправленным всё — при
+  // прежнем «первые 100» самые свежие записи, ближайшие к сбою, терялись навсегда.
+  const items = Array.isArray((req.body ?? {}).items) ? (req.body.items as unknown[]).slice(-backupRepo.DIAG_BATCH_MAX) : [];
   const entries = items
     .map((it) => it as { at?: unknown; kind?: unknown; text?: unknown })
     .filter((it) => it && typeof it.text === 'string')
@@ -1340,7 +1347,18 @@ router.post('/api/public/devices/:id/reissue', requireUserOrAdmin, async (req, r
       const bad = accessError(u);
       if (bad) return res.status(403).json(err(bad.type, bad.message));
     }
-    const server = repo.getServer(d.serverId)!;
+    const server = repo.getServer(d.serverId);
+    if (!server) return res.status(404).json(err('not_found', 'Сервер этого конфига удалён. Выпустите новый конфиг.'));
+    // И той же ОБЛАСТИ, что обычная выдача (issueForUser): сервер и протокол должны быть
+    // по-прежнему разрешены человеку. Администратор убрал у человека сервер — его устройство
+    // лишь помечается отключённым и ещё несколько дней видно в кабинете; без этой проверки
+    // кнопка «Перевыпустить» возвращала рабочий конфиг на снятый сервер (27.12.2026).
+    if (!req.session.admin) {
+      if (!u.allowedServers.includes(d.serverId))
+        return res.status(403).json(err('forbidden', 'Этот сервер вам больше недоступен. Обратитесь к администратору.'));
+      if (!(u.allowedProtocols as string[]).includes(d.protocol) || !(server.protocols as string[]).includes(d.protocol))
+        return res.status(403).json(err('forbidden', 'Этот способ подключения вам больше недоступен. Обратитесь к администратору.'));
+    }
     // Лимит устройств + отзыв старого + активация нового — под ПЕР-ПОЛЬЗОВАТЕЛЬСКОЙ
     // блокировкой (как обычная выдача issueForUser). Иначе параллельные reissue/issue
     // обошли бы лимит AmneziaWG: проверка «сосчитать активные → активировать» не
@@ -2090,6 +2108,10 @@ router.patch('/api/admin/servers/:id', requireAdmin, (req, res) => {
     fields.protocols = JSON.stringify(protocols);
   }
   const updated = repo.updateServerFields(s.id, fields) ?? s;
+  // Адрес сменили — ключи, порты и настройки сервера (хранятся по домену) едут следом.
+  if (updated.host !== s.host && repo.moveEndpointProfile(s.host, updated.host, s.id)) {
+    repo.addLog(`Сервер «${updated.name}»: адрес изменён (${s.host} → ${updated.host}), ключи и порты перенесены`);
+  }
   // Обновление серверных ключей (для выпуска конфигов) — по домену.
   if (b.serverKeys && (b.serverKeys.awgServerPubKey || b.serverKeys.xrayRealityPubKey)) {
     saveServerKeys(updated.host, {
@@ -2737,7 +2759,9 @@ router.post('/api/admin/servers/:id/relays', requireAdmin, async (req, res) => {
     return res.status(400).json(err('server', e instanceof Error ? e.message : 'Не удалось настроить промежуточный сервер.'));
   }
   repo.addLog(`Вход в «${exit.name}» через «${via.name}» (порт ${port})`);
-  const server = await checkRelayAndSave(exit, relay.id);
+  // Свежая запись сервера: в `exit` (прочитан до сохранения) нового входа ещё нет, и проверка
+  // молча выходила — вход оставался «не проверен» до фоновой перепроверки.
+  const server = await checkRelayAndSave(repo.getServer(exit.id) ?? exit, relay.id);
   res.json({ ok: true, server });
 });
 

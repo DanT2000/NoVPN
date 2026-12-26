@@ -143,12 +143,38 @@ test('журнал диагностики клиента копится и об�
   let list = backup.listClientDiag(u.id);
   assert.equal(list.length, 2);
   assert.equal(list[0].text, 'ru=+ ext=- → RESTRICTED', 'новые первыми');
-  // Приём ограничен 100 за раз; тремя пачками загоняем > 200 и проверяем обрезку.
-  for (let b = 0; b < 3; b++) {
+  // Четырьмя пачками загоняем больше лимита хранения и проверяем обрезку.
+  for (let b = 0; b < 4; b++) {
     backup.addClientDiag(u.id, Array.from({ length: 100 }, (_, i) => ({ at: `t${b}-${i}`, kind: 'info', text: `e${b}-${i}` })));
   }
   list = backup.listClientDiag(u.id, 500);
-  assert.equal(list.length, 200, 'хвост обрезан до 200');
+  assert.equal(list.length, 200, 'показываем не больше 200');
+  assert.equal(list[0].text, 'e3-99', 'последняя запись — первой');
+});
+
+// Android шлёт всё накопленное одним запросом (до 300, старые первыми) и по ответу 2xx
+// считает отправленным всё. Раньше панель брала первые 100 — самые свежие записи терялись.
+test('из большой пачки диагностики сохраняются последние записи, а не первые', () => {
+  const u = mkUser('Большая пачка');
+  const saved = backup.addClientDiag(u.id, Array.from({ length: 450 }, (_, i) => ({ at: `t${i}`, kind: 'info', text: `e${i}` })));
+  assert.equal(saved, backup.DIAG_BATCH_MAX);
+  const list = backup.listClientDiag(u.id, 500);
+  assert.equal(list[0].text, 'e449', 'самая свежая запись на месте');
+  assert.ok(!list.some((e) => e.text === 'e0'), 'самые старые отброшены');
+});
+
+// Личная резервная подписка человека общими лимитами не ограничена — и расходовать их не должна.
+test('трафик через личную резервную подписку не съедает месячный лимит общего пула', () => {
+  const u = mkUser('Личный резерв');
+  const sub = backup.insertBackupSubscription({ ownerUserId: u.id, url: 'https://prov.example/personal-limit' });
+  backup.setBackupFetchResult(sub.id, {
+    format: 'plain',
+    servers: [{ name: 'P', link: 'vless://uuid@own.personal.example:443#P', host: 'own.personal.example', port: 443, protocol: 'vless' }],
+  });
+  assert.equal(backup.attributeBackupTraffic(u.id, 'own.personal.example', 6e9), true);
+  assert.equal(backup.getBackupSubscription(sub.id)!.internalBytes, 6e9, 'расход по подписке учтён');
+  assert.equal(backup.monthlyUsageGb(u.id, 'whitelist'), 0, 'корзина общего пула не тронута');
+  assert.equal(backup.monthlyUsageGb(u.id, 'outage'), 0);
 });
 
 test('статистика провайдера из Subscription-Userinfo сохраняется', () => {

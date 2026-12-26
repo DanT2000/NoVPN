@@ -77,6 +77,11 @@ export async function settleUnreachable(
   const msg = cycleUnreachable.get(serverId);
   cycleUnreachable.delete(serverId);
   const key = `${serverId}|__unreachable__`;
+  // До сервера не достучались, но и сбоя СВЯЗИ не было — ошибка другого рода (не разрешилось
+  // имя, сервер отказал во входе). Это не «проход успешен»: раньше такой проход снимал
+  // тревогу и слал «✅ сервер снова на связи», хотя панель на него так и не зашла.
+  // Состояние не трогаем — ни серию, ни тревогу.
+  if (msg === undefined && opts.contact === false) return unreachableStreak.get(serverId) ?? 0;
   if (msg === undefined || opts.contact) {
     // Проход целиком успешный — снимаем и «недоступен» (новый сбой сообщим заново).
     // Не в clearSyncErr: при частичном сбое (одна операция прошла, другая нет) уведомление
@@ -421,7 +426,9 @@ export async function syncAllServers(): Promise<void> {
           if (acc.user_id) affected.add(acc.user_id);
         }
       }
-      await settleUnreachable(s.name, s.id, { contact: contact || reachable, verify: () => verifyServerDown(s) });
+      // Сбоила именно связь (таймаут, обрыв) — такое бывает на один проход и само проходит.
+      const flaky = cycleUnreachable.has(s.id);
+      const streak = await settleUnreachable(s.name, s.id, { contact: contact || reachable, verify: () => verifyServerDown(s) });
 
       if (reachable) {
         repo.updateServerFields(s.id, {
@@ -433,9 +440,14 @@ export async function syncAllServers(): Promise<void> {
           // не попавшие в этот цикл, сохраняют прошлое значение и не обнуляют итог.
           traffic_gb: repo.serverTrafficGb(s.id),
         });
-      } else {
+      } else if (!flaky || streak >= UNREACHABLE_STREAK) {
         // Раньше статус был односторонней защёлкой: «online» ставился при
         // установке и не снимался никогда — упавший сервер вечно горел зелёным.
+        // Но и один сорвавшийся вход — ещё не «offline»: с 1.7.18 вход за проход один, и
+        // единственный потерянный по дороге пакет гасил сервер в панели, писал событие в
+        // историю доступности и отдавал приложениям online:false. Гасим, когда связь не
+        // вернулась за UNREACHABLE_STREAK проходов (повторная проверка «жив» серию
+        // обнуляет) либо ошибка не про связь (отказ во входе — само не пройдёт).
         repo.updateServerFields(s.id, { agent: 'offline', endpoint_ok: 0 });
       }
       for (const uid of affected) repo.recomputeUserUsage(uid);

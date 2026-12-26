@@ -486,8 +486,10 @@ function SubForm({
             onSubmit({
               title: title.trim(),
               url: url.trim(),
-              userAgent: userAgent.trim() || undefined,
-              hwid: hwid.trim() || undefined,
+              // Пустая строка, а не undefined: поле, которое стёрли, должно очиститься и на
+              // сервере (undefined в JSON не попадает, и правка молча оставляла старое значение).
+              userAgent: userAgent.trim(),
+              hwid: hwid.trim(),
               enabled,
               kind,
               availableFor,

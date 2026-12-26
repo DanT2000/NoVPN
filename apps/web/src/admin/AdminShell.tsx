@@ -51,6 +51,7 @@ export function AdminShell() {
   if (mustChangePassword) return <ForcePasswordChange />;
 
   const dbRisky = data?.dbHealth?.risky === true;
+  const ready = !!data?.settings;
 
   const route = (nav.route === 'login' ? 'dashboard' : nav.route) as AdminRoute;
   const activeKey = NAV.find((n) => n.match.includes(route))?.key ?? 'dashboard';
@@ -72,23 +73,34 @@ export function AdminShell() {
           </div>
         </div>
       ) : null}
-      {route === 'dashboard' && <Dashboard />}
-      {route === 'users' && <Users />}
-      {route === 'user-create' && <UserCreate />}
-      {route === 'user-created' && <UserCreated />}
-      {route === 'user-card' && <UserCard />}
-      {route === 'servers' && <Servers />}
-      {route === 'server-wizard' && <ServerWizard />}
-      {route === 'server-migrate' && <MigrateServer />}
-      {route === 'telegram' && <Telegram />}
-      {route === 'apps' && <AppsAdmin />}
-      {route === 'smart-routing' && <SmartRouting />}
-      {route === 'autoroute' && <AutoRoute />}
-      {route === 'backup' && <BackupRouting />}
-      {route === 'desktop-updates' && <DesktopUpdates />}
-      {route === 'logs' && <Logs />}
-      {route === 'settings' && <Settings />}
-      {route === 'groups' && <Groups />}
+      {/* Полные данные панели ещё едут (вход только что прошёл, reload() не закончился).
+          Экраны с формами берут начальные значения из data ПРИ МОНТИРОВАНИИ: смонтированные
+          раньше данных, они показывали пустые поля, и «Сохранить» затирало настоящие
+          настройки, а в «Приложениях» — стирало каталог вместе с загруженными файлами.
+          Поэтому экран монтируем только когда данные уже есть. */}
+      {!ready ? (
+        <div style={{ padding: "28px 4px", color: "var(--text-muted-2)" }}>Загружаем данные панели…</div>
+      ) : (
+        <>
+          {route === 'dashboard' && <Dashboard />}
+          {route === 'users' && <Users />}
+          {route === 'user-create' && <UserCreate />}
+          {route === 'user-created' && <UserCreated />}
+          {route === 'user-card' && <UserCard />}
+          {route === 'servers' && <Servers />}
+          {route === 'server-wizard' && <ServerWizard />}
+          {route === 'server-migrate' && <MigrateServer />}
+          {route === 'telegram' && <Telegram />}
+          {route === 'apps' && <AppsAdmin />}
+          {route === 'smart-routing' && <SmartRouting />}
+          {route === 'autoroute' && <AutoRoute />}
+          {route === 'backup' && <BackupRouting />}
+          {route === 'desktop-updates' && <DesktopUpdates />}
+          {route === 'logs' && <Logs />}
+          {route === 'settings' && <Settings />}
+          {route === 'groups' && <Groups />}
+        </>
+      )}
     </>
   );
 

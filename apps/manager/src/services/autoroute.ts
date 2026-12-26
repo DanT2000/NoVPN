@@ -86,7 +86,11 @@ export async function refreshSource(id: string): Promise<{ ok: boolean; reason: 
   }
 
   if (fetched.notModified) {
-    repo.setAutoRouteSourceState(id, { lastCheckAt: now, status: 'nochange', statusReason: '', resolvedFormat: format });
+    // 304 — источник ответил и подтвердил, что наша копия свежая: это УДАЧНАЯ проверка.
+    // Без lastOkAt «последняя удача» оставалась датой последнего ИЗМЕНЕНИЯ файла (подсети
+    // Telegram не меняются месяцами), и один сорвавшийся запрос давал ложную тревогу
+    // «списки не обновляются 30 дней», заглушая на сутки настоящую по другому источнику.
+    repo.setAutoRouteSourceState(id, { lastCheckAt: now, lastOkAt: now, status: 'nochange', statusReason: '', resolvedFormat: format });
     return { ok: true, reason: 'Без изменений (304).', count: (row.cached_count as number | null) ?? null };
   }
   if (fetched.status < 200 || fetched.status >= 300) return fail(`HTTP ${fetched.status}`);
@@ -156,10 +160,22 @@ function cachedRules(row: any): ParsedRule[] {
   }
 }
 
-/** Публичное содержимое: {items:[...]}. Домены и CIDR — голыми (как отдавал
- *  прежний конвертер списков), остальные виды — с префиксом Xray. */
-function toPublicItems(rules: StoredRule[]): string[] {
-  return rules.map((r) => (r.k === 'domain' || r.k === 'ip' ? r.v : `${r.k}:${r.v}`));
+/** Публичное содержимое для НАШИХ приложений: {items:[...]}. Домены и CIDR — голыми (как
+ *  отдавал прежний конвертер списков), остальные виды — с префиксом Xray.
+ *
+ *  Приложения NoVPN считают КАЖДЫЙ пункт upstream.json правилом «→ VPN»: действие в файле
+ *  не передаётся. Раньше сюда попадали и правила «напрямую»/«блокировать» из источников
+ *  администратора — в приложениях они срабатывали наоборот (домен-исключение уходил в
+ *  туннель), хотя в Xray-подписке и DAT разделялись верно (27.12.2026, панель 1.9.2).
+ *  Теперь публикуем только «в VPN».
+ *
+ *  Исключение — ВСТРОЕННЫЕ «напрямую» (GitHub, см. builtinRoutes): в наших приложениях
+ *  GitHub целиком идёт через VPN (так записано в их пресетах), и эти домены остаются в
+ *  списке — иначе github.com шёл бы туннелем, а githubassets.com мимо него. */
+export function toPublicItems(rules: Array<Pick<StoredRule, 'k' | 'v' | 'a' | 's'>>): string[] {
+  return rules
+    .filter((r) => r.a === 'vpn' || (r.a === 'direct' && r.s === BUILTIN_SOURCE_ID))
+    .map((r) => (r.k === 'domain' || r.k === 'ip' ? r.v : `${r.k}:${r.v}`));
 }
 
 /**

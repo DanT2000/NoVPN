@@ -108,3 +108,29 @@ test('patchAwgConfEndpoint меняет только строку Endpoint', () 
   assert.match(patched, /PublicKey = Y/);
   assert.doesNotMatch(patched, /51820/);
 });
+
+// 27.12.2026: ключи, порты и настройки сервера лежат в server_keys по домену. Сменили адрес
+// сервера — строка оставалась под старым именем: порты откатывались к стандартным, ключей
+// «не было», следующая установка выпускала новые и убивала все выданные конфиги.
+test('смена адреса сервера переносит его профиль (ключи, порты) на новое имя', () => {
+  const s = server(`old${seq}.example.com`);
+  repo.saveEndpointPorts(s.host, { xray: 8443, awg: 51999 });
+  const moved = repo.moveEndpointProfile(s.host, 'New-Name.example.com', s.id);
+  assert.equal(moved, true);
+  assert.equal(repo.getEndpointPorts('new-name.example.com').xray, 8443, 'порты переехали');
+  assert.equal(repo.getSavedEndpointPorts(s.host).xray, null, 'под старым именем профиля больше нет');
+});
+
+test('профиль не переносится поверх существующего и не отнимается у другого сервера', () => {
+  const a = server(`a${seq}.example.com`);
+  repo.saveEndpointPorts(a.host, { xray: 7001 });
+  const b = server(`b${seq}.example.com`);
+  repo.saveEndpointPorts(b.host, { xray: 7002 });
+  assert.equal(repo.moveEndpointProfile(a.host, b.host, a.id), false, 'у нового имени уже есть свой профиль');
+  assert.equal(repo.getEndpointPorts(b.host).xray, 7002);
+  // Два сервера на одном адресе: профиль общий — у второго его не забираем.
+  const twin = server(a.host);
+  assert.equal(repo.moveEndpointProfile(a.host, `c${seq}.example.com`, a.id), false);
+  assert.equal(repo.getEndpointPorts(twin.host).xray, 7001);
+  assert.equal(repo.moveEndpointProfile(a.host, a.host.toUpperCase(), a.id), false, 'то же имя в другом регистре — не смена');
+});

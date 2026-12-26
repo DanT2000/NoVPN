@@ -133,6 +133,23 @@ test('«сервер недоступен» — только если связи
   assert.equal(count(), 2);
 });
 
+// 27.12.2026: проход, где панель на сервер не зашла, но ошибка была не про связь (не
+// разрешилось имя, сервер отказал во входе), считался успешным — и после тревоги уходило
+// ложное «✅ сервер снова на связи».
+test('«снова на связи» не шлём, если на сервер так и не зашли', async () => {
+  const infos = () => repo.listJobErrors(100).filter((e) => e.server === 'Отказ' && /снова на связи/.test(e.text)).length;
+  noteUnreachable('s_deny', 'Timed out while waiting for handshake');
+  await settleUnreachable('Отказ', 's_deny', { contact: false });
+  noteUnreachable('s_deny', 'Timed out while waiting for handshake');
+  assert.equal(await settleUnreachable('Отказ', 's_deny', { contact: false }), 2, 'тревога ушла');
+  // Следующий проход: ошибка другого рода (в «нет связи» не записана), на сервер не зашли.
+  assert.equal(await settleUnreachable('Отказ', 's_deny', { contact: false }), 2, 'серия не сброшена');
+  assert.equal(infos(), 0, 'ложного «снова на связи» нет');
+  // А настоящий успешный проход тревогу снимает.
+  assert.equal(await settleUnreachable('Отказ', 's_deny', { contact: true }), 0);
+  assert.equal(infos(), 1);
+});
+
 // 16.11.2026: ночью пришло «Сервер недоступен» по обеим «Франциям», а они работали — в те же
 // минуты панель снимала с них нагрузку по SSH, люди сидели в VPN. Будим только по делу.
 test('«сервер недоступен»: проход со связью не считается, перед тревогой — перепроверка', async () => {

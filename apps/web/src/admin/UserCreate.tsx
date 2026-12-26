@@ -87,6 +87,11 @@ export function UserCreate() {
     const g = (data?.groups ?? []).find((x) => x.name === v);
     if (!g || !hasGroupRules(g.rules)) {
       setFromGroup(null);
+      // У «Приоритетного доступа» и «Полного VPN» в этой форме нет своих переключателей —
+      // они приходят только из правил группы. Группу сменили на ту, где правил нет, —
+      // снимаем их, иначе новый человек молча получал права прежней группы.
+      setPriorityAccess(false);
+      setFullAccess(false);
       return;
     }
     const r = effectiveGroupRules(g.rules);
@@ -151,9 +156,22 @@ export function UserCreate() {
 
     const deviceLimit =
       dlMode === '1' ? 1 : dlMode === '10' ? 10 : dlMode === 'unlim' ? null : posInt(dlCustom);
+    // «Своё» с пустым полем или нулём давало null — без лимита / бессрочно. Просим число.
+    if (dlMode !== '1' && dlMode !== '10' && dlMode !== 'unlim' && deviceLimit == null) {
+      setError('Укажите лимит устройств числом или выберите «Без лимита».');
+      return;
+    }
+    if (trafMode !== 'unlim' && posNum(trafCustom) == null) {
+      setError('Укажите лимит трафика в ГБ или выберите «Без лимита».');
+      return;
+    }
     let expiresAt: string | null = null;
     if (expMode !== 'never') {
       const days = expMode === '7' ? 7 : expMode === '30' ? 30 : posInt(expCustom);
+      if (days == null) {
+        setError('Укажите срок в днях числом или выберите «Бессрочно».');
+        return;
+      }
       expiresAt = days == null ? null : new Date(Date.now() + days * DAY_MS).toISOString();
     }
     const trafficLimitGb = trafMode === 'unlim' ? null : posNum(trafCustom);

@@ -1038,6 +1038,27 @@ export function getEndpointProfile(rawHost: string): { exists: boolean; ports: S
 export function deleteEndpointProfile(rawHost: string): void {
   db.prepare('DELETE FROM server_keys WHERE domain = ?').run(domainKey(rawHost));
 }
+/** У сервера сменили адрес (поле «Домен или IP»): его ключи, порты, маскировка и настройки
+ *  лежат в server_keys ПО ДОМЕНУ — переносим строку на новое имя. Без этого сервер под
+ *  новым адресом выглядел чистым: порты откатывались к стандартным, «нет reality-ключей»,
+ *  а следующая установка выпускала новые ключи и убивала все выданные конфиги.
+ *  Не переносим, если под новым именем уже есть сохранённый профиль (сервер берёт его)
+ *  или старым именем пользуется другой сервер. Возвращает true, если перенесли. */
+export function moveEndpointProfile(oldHost: string, newHost: string, serverId: string): boolean {
+  const from = domainKey(oldHost);
+  const to = domainKey(newHost);
+  if (!from || !to || from === to) return false;
+  return db.transaction((): boolean => {
+    if (!db.prepare('SELECT 1 FROM server_keys WHERE domain = ?').get(from)) return false;
+    if (db.prepare('SELECT 1 FROM server_keys WHERE domain = ?').get(to)) return false;
+    const shared = (db.prepare('SELECT host FROM servers WHERE id != ?').all(serverId) as Array<{ host: string }>).some(
+      (s) => domainKey(s.host) === from,
+    );
+    if (shared) return false;
+    db.prepare('UPDATE server_keys SET domain = ?, updated_at = ? WHERE domain = ?').run(to, nowIso(), from);
+    return true;
+  })();
+}
 
 /** Пер-серверные настройки генерации конфига (маршрутизация НА УСТРОЙСТВЕ). Каждое
  *  поле: значение сервера или наследование глобальной настройки (NULL). fallbackTypes

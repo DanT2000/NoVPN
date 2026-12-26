@@ -212,7 +212,11 @@ function UserCardInner({ user }: { user: User }) {
 
   // ── Выпуск конфига ──
   const [issueOpen, setIssueOpen] = useState(false);
-  const [issServer, setIssServer] = useState<string>(user.allowedServers[0] ?? '');
+  const [issServerPick, setIssServer] = useState<string>(user.allowedServers[0] ?? '');
+  // Выбор действует, пока сервер разрешён человеку. Разрешённые серверы поменяли (A → B) —
+  // в списке остаётся только B, а в состоянии лежал A: выпуск падал с «Сервер недоступен
+  // для этого пользователя», и при единственном варианте onChange не мог это исправить.
+  const issServer = user.allowedServers.includes(issServerPick) ? issServerPick : (user.allowedServers[0] ?? '');
   const issuableFor = (sid: string): Protocol[] => {
     const inst = servers.find((s) => s.id === sid)?.protocols ?? [];
     return (['xray', 'amneziawg'] as Protocol[]).filter((p) => inst.includes(p) && user.allowedProtocols.includes(p as User['allowedProtocols'][number]));
@@ -334,6 +338,16 @@ function UserCardInner({ user }: { user: User }) {
     }
     const deviceLimit = dlMode === '1' ? 1 : dlMode === '10' ? 10 : dlMode === 'unlim' ? null : posInt(dlCustom);
     const trafficLimitGb = trafMode === 'unlim' ? null : posNum(trafCustom);
+    // «Своё» с пустым полем или нулём давало null — то есть БЕЗ ЛИМИТА, с сообщением об
+    // успехе: админ хотел ограничить, а снял ограничение. Просим ввести число.
+    if (dlMode !== '1' && dlMode !== '10' && dlMode !== 'unlim' && deviceLimit == null) {
+      showToast('Укажите лимит устройств числом или выберите «Без лимита»');
+      return;
+    }
+    if (trafMode !== 'unlim' && trafficLimitGb == null) {
+      showToast('Укажите лимит трафика в ГБ или выберите «Без лимита»');
+      return;
+    }
     setSavingProfile(true);
     try {
       await updateUser(user.id, {

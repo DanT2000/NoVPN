@@ -265,16 +265,20 @@ export function attributeBackupTraffic(userId: string, host: string, bytes: numb
   if (!user) return false;
   const row = db
     .prepare(
-      `SELECT s.id AS sub_id, s.kind AS kind
+      `SELECT s.id AS sub_id, s.kind AS kind, s.owner_user_id AS owner
        FROM backup_subscriptions s JOIN backup_servers bs ON bs.subscription_id = s.id
        WHERE s.enabled = 1 AND bs.host = @host
          AND (s.owner_user_id = @uid OR (s.owner_user_id IS NULL AND (s.available_for = 'all' OR @priority = 1)))
        ORDER BY s.owner_user_id IS NULL DESC, s.sort, s.created_at
        LIMIT 1`,
     )
-    .get({ host, uid: userId, priority: user.priorityAccess ? 1 : 0 }) as { sub_id: string; kind?: string } | undefined;
+    .get({ host, uid: userId, priority: user.priorityAccess ? 1 : 0 }) as { sub_id: string; kind?: string; owner?: string | null } | undefined;
   if (!row) return false;
   addBackupTraffic(userId, row.sub_id, bytes);
+  // Личная подписка человека (он сам её добавил) общими лимитами не ограничена
+  // (см. reservePoolForUser) — и расходовать их не должна: иначе трафик через СВОИ
+  // серверы исчерпывал корзину общего пула, и общий резерв человеку переставал выдаваться.
+  if (row.owner) return true;
   // Помесячный учёт по КОРЗИНЕ — для мягких лимитов (см. reservePoolForUser). Подписка на
   // оба назначения: корзину называет клиент (новые приложения), иначе — обход белых списков
   // (повседневный случай; аварийный режим редкий и короткий).
@@ -367,23 +371,29 @@ export interface DiagEntry {
   text: string;
 }
 
-/** Принять пачку записей диагностики от клиента и обрезать хвост до лимита. */
+/** Сколько записей принимаем за один запрос и храним на человека. Равно потолку журнала
+ *  в приложении Android (DIAG_MAX = 300): оно шлёт всё накопленное одним запросом. */
+export const DIAG_BATCH_MAX = 300;
+
+/** Принять пачку записей диагностики от клиента и обрезать хвост до лимита. Из слишком
+ *  большой пачки берём ПОСЛЕДНИЕ записи — они ближе всего к сбою. */
 export function addClientDiag(userId: string, entries: DiagEntry[]): number {
   if (!entries.length) return 0;
   const now = nowIso();
+  const batch = entries.slice(-DIAG_BATCH_MAX);
   const ins = db.prepare('INSERT INTO client_diag(user_id, at, kind, text, received_at) VALUES(?,?,?,?,?)');
   const tx = db.transaction(() => {
-    for (const e of entries.slice(0, 100)) {
+    for (const e of batch) {
       ins.run(userId, String(e.at || now).slice(0, 40), String(e.kind || '').slice(0, 24), String(e.text || '').slice(0, 500), now);
     }
-    // Оставляем последние 200 записей на пользователя.
+    // Оставляем последние записи на пользователя.
     db.prepare(
       `DELETE FROM client_diag WHERE user_id = @u AND id NOT IN (
-         SELECT id FROM client_diag WHERE user_id = @u ORDER BY id DESC LIMIT 200)`,
+         SELECT id FROM client_diag WHERE user_id = @u ORDER BY id DESC LIMIT ${DIAG_BATCH_MAX})`,
     ).run({ u: userId });
   });
   tx();
-  return Math.min(entries.length, 100);
+  return batch.length;
 }
 
 /** Последние записи диагностики пользователя (новые первыми). */
