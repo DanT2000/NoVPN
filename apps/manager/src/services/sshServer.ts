@@ -1599,7 +1599,11 @@ export function parseProxySection(out: string): ProxyLoginStat[] {
 /** Мгновенные метрики нагрузки сервера: всё читается из /proc и df.
  *  CPU — два замера /proc/stat с паузой в секунду (мгновенная загрузка, а не load average,
  *  который на многоядерных вводит в заблуждение). Сеть — НАКОПИТЕЛЬНО (байты с загрузки),
- *  скорость панель считает по дельте. */
+ *  скорость панель считает по дельте.
+ *  Сеть считаем ТОЛЬКО по настоящим сетевым картам (у них есть /sys/class/net/<имя>/device).
+ *  Xray живёт в Docker: каждый байт проходит ещё и docker0 с veth, и сумма по всем
+ *  интерфейсам показывала трафик втрое больше настоящего (27.12.2026, панель 1.9.1).
+ *  Настоящих карт не нашлось (контейнерная виртуализация) — считаем, как раньше, всё кроме lo. */
 export interface ServerMetrics {
   cpuPct: number;
   memTotal: number;
@@ -1616,7 +1620,8 @@ r2=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t" "($5+$6)}' /proc/stat)
 CPU=$(echo "$r1 $r2" | awk '{dt=$3-$1; di=$4-$2; if(dt>0){v=100*(dt-di)/dt; if(v<0)v=0; if(v>100)v=100; printf "%.1f", v} else printf "0"}')
 MEM=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d %d", t*1024, (t-a)*1024}' /proc/meminfo)
 DISK=$(df -B1 / 2>/dev/null | awk 'NR==2{printf "%d %d", $2, $3}')
-NET=$(awk 'NR>2{gsub(/:/," "); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "%d %d", rx, tx}' /proc/net/dev)
+PHY=" $(for d in /sys/class/net/*; do [ -e "$d/device" ] && printf '%s ' "$(basename "$d")"; done)"
+NET=$(awk -v phy="$PHY" 'NR>2{gsub(/:/," "); if($1=="lo") next; ax+=$2; at+=$10; if(index(phy," "$1" ")>0){rx+=$2; tx+=$10; n++}} END{if(n>0) printf "%d %d", rx, tx; else printf "%d %d", ax, at}' /proc/net/dev)
 UP=$(awk '{printf "%d", $1}' /proc/uptime)
 echo "METRICS $CPU $MEM $DISK $NET $UP"`;
 export function parseMetricsSection(out: string): ServerMetrics | null {
