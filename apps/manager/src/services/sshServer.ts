@@ -2,12 +2,14 @@
 // Лёгкий путь без агента на самом VPS (важно для сервера с 1GB RAM):
 // panel по SSH выполняет те же команды (xray через docker exec, awg через awg set).
 
+import { randomUUID } from 'node:crypto';
 import { Client } from 'ssh2';
 import ssh2 from 'ssh2';
 import type { Server, ServerPorts } from '@novpn/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { getServerSsh, setServerSshKey, disableServerSshPassword } from '../repo.js';
 import { getServerKeys } from './keyvault.js';
+import { xrayClientsScript, type XrayClientsChange } from './xrayClients.js';
 
 // Параметры маскировки Xray-reality. SNI vk.com оказался заезжен reality-серверами
 // и режется российским DPI (проверено на реальной сети: vk.com виснет, а
@@ -28,9 +30,10 @@ export const XRAY_IMAGE = 'teddysun/xray:26.7.28';
 export const XRAY_SERVER_JSON_PY = `import json,sys
 sni,priv,sid=sys.argv[1],sys.argv[2],sys.argv[3]
 cfg={"log":{"loglevel":"warning"},
- # Статистика по клиентам (трафик/активность) — панель читает через api statsquery.
+ # Статистика по клиентам — панель читает через api statsquery; HandlerService — выдача и
+ # отзыв ключей на ходу, без перезапуска Xray (см. services/xrayClients.ts).
  "stats":{},
- "api":{"tag":"api","services":["StatsService"]},
+ "api":{"tag":"api","services":["StatsService","HandlerService"]},
  "policy":{"levels":{"0":{"statsUserUplink":True,"statsUserDownlink":True}},
            "system":{"statsInboundUplink":True,"statsInboundDownlink":True}},
  "inbounds":[{"listen":"0.0.0.0","port":443,"protocol":"vless","tag":"vless-reality",
@@ -799,40 +802,6 @@ export async function sshResyncDevices(
     (i) => i.protocol === 'amneziawg' && isWgKey(i.awgPub) && isIpv4((i.clientIp || '').split('/')[0]),
   );
   const lines: string[] = ['set +e'];
-  if (xray.length) {
-    // UUID/имя пишем во временный файл (без встраивания JSON в python -c — иначе
-    // двойные кавычки JSON ломают обёртку python3 -c "…").
-    lines.push('rm -f /tmp/novpn-xray-clients');
-    for (const c of xray) {
-      const nm = c.name.replace(/'/g, '');
-      lines.push(`printf '%s\\t%s\\n' '${c.id}' '${nm}' >> /tmp/novpn-xray-clients`);
-    }
-    lines.push(
-      `python3 <<'PY'
-import json
-p="/opt/amnezia/xray/server.json"
-c=json.load(open(p))
-# Серверы, поставленные до появления minClientVer в шаблоне (см. установку выше):
-# «Синхронизировать» доводит их до актуального конфига, иначе NoVPN Desktop не подключится.
-c["inbounds"][0]["streamSettings"]["realitySettings"]["minClientVer"]="1.8.2"
-cl=c["inbounds"][0]["settings"]["clients"]
-ex={x.get("id") for x in cl}
-for l in open("/tmp/novpn-xray-clients"):
-    parts=l.rstrip("\\n").split("\\t")
-    u=parts[0]; n=parts[1] if len(parts)>1 else u
-    if u and u not in ex:
-        cl.append({"id":u,"flow":"xtls-rprx-vision","email":n}); ex.add(u)
-seen=set()
-for x in cl:
-    e=x.get("email") or x["id"]; base=e; i=1
-    while e in seen:
-        e=base+"-"+str(i); i+=1
-    x["email"]=e; seen.add(e)
-json.dump(c,open(p,"w"),indent=2)
-PY`,
-      'docker exec amnezia-xray xray -test -config /opt/amnezia/xray/server.json >/dev/null 2>&1 && docker restart amnezia-xray >/dev/null 2>&1 || true',
-    );
-  }
   for (const a of awg) {
     const ip = (a.clientIp || '').split('/')[0];
     const pskEsc = a.psk ? a.psk.replace(/'/g, "'\\''") : '';
@@ -852,7 +821,10 @@ PY`,
     }
   }
   lines.push('echo RESYNC_DONE');
-  await runScript(creds(server.id), lines.join('\n'), 120000);
+  if (awg.length) await withServerLock(server.id, () => runScript(creds(server.id), lines.join('\n'), 120000));
+  // Xray — после AWG: сорвётся он, пиры уже на месте. Ошибку не глотаем: вызывающий
+  // отмечает «вернули» только то, что сервер принял.
+  if (xray.length) await applyXrayClients(server, { add: xray.map((x) => ({ id: x.id, email: x.name })) });
   // Возвращаем идентификаторы, которые РЕАЛЬНО попали в скрипт (прошли валидацию):
   // вызывающий (восстановление по квоте) снимает quota_blocked только с них, а не
   // безусловно — иначе устройство с битым ключом «разблокировалось» бы, не вернувшись.
@@ -902,37 +874,8 @@ export async function sshCreateXray(server: Server, deviceName: string, brand = 
   if (!pbk || !sid || !sni) throw new Error('В панели нет reality-ключей этого сервера. Переустановите/зарегистрируйте сервер.');
   const nm = san(deviceName);
   const email = `${nm}-${Math.floor(Math.random() * 1e9).toString(36)}`; // уникальный email клиента
-  // Сериализуем правки конфига (иначе гонка → битый server.json → exit 23).
-  // Плюс делаем email всех клиентов уникальными (xray требует уникальный email,
-  // иначе -test падает «User … already exists») — самоисцеление старых дублей.
-  const out = await withServerLock(server.id, () => {
-    const script = `set -e
-UUID=$(cat /proc/sys/kernel/random/uuid)
-for i in $(seq 1 15); do docker exec amnezia-xray true 2>/dev/null && break; sleep 1; done
-python3 - "$UUID" '${email}' <<'PY'
-import json,sys
-uuid,email=sys.argv[1],sys.argv[2]
-p='/opt/amnezia/xray/server.json'
-c=json.load(open(p))
-# Тот же minClientVer, что в шаблоне установки: старый сервер лечится при первом же выпуске.
-c['inbounds'][0]['streamSettings']['realitySettings']['minClientVer']='1.8.2'
-cl=c['inbounds'][0]['settings']['clients']
-cl.append({'id':uuid,'flow':'xtls-rprx-vision','email':email,'level':0})
-seen=set()
-for x in cl:
-    e=x.get('email') or x['id']; base=e; i=1
-    while e in seen:
-        e=base+'-'+str(i); i+=1
-    x['email']=e; seen.add(e)
-json.dump(c,open(p,'w'),indent=2)
-PY
-docker exec amnezia-xray xray -test -config /opt/amnezia/xray/server.json >/dev/null
-docker restart amnezia-xray >/dev/null
-echo "UUID=$UUID"`;
-    return runScript(creds(server.id), script, 120000);
-  });
-  const uuid = grab(out, 'UUID');
-  if (!uuid) throw new Error('Не удалось создать Xray-клиента на сервере.');
+  const uuid = randomUUID();
+  await applyXrayClients(server, { add: [{ id: uuid, email }] });
   const link =
     `vless://${uuid}@${server.host}:${xrayPort}?type=tcp&security=reality&pbk=${pbk}` +
     `&fp=${REALITY_FP}&sni=${encodeURIComponent(sni)}&sid=${sid}&spx=${encodeURIComponent(REALITY_SPX)}` +
@@ -1327,16 +1270,21 @@ export async function sshCreateAwg(
   server: Server,
   deviceName: string,
   awgPort = 51820,
+  /** Адреса, занятые по базе панели: пир, снятый за лимит или паузу, в awg0.conf не виден, но
+   *  вернётся со своим адресом — отдать его другому нельзя. */
+  reservedIps: string[] = [],
 ): Promise<{ conf: string; publicKey: string; privateKey: string; presharedKey: string; clientIp: string }> {
   const keys = getServerKeys(server.host);
   const srvPub = keys?.awgServerPubKey;
   if (!srvPub) throw new Error('В панели нет AmneziaWG-ключа этого сервера. Переустановите/зарегистрируйте сервер.');
   const nm = san(deviceName);
+  const reserved = [...new Set(reservedIps.map((ip) => /^10\.8\.1\.(\d{1,3})(?:\/\d+)?$/.exec(ip.trim())?.[1]).filter((x): x is string => !!x))];
   const script = `set -e
 CONF=/etc/amnezia/amneziawg/awg0.conf
 CPRIV=$(awg genkey); CPUB=$(printf '%s' "$CPRIV" | awg pubkey); PSK=$(awg genpsk)
-USED=$(grep -oE 'AllowedIPs = 10\\.8\\.1\\.[0-9]+' "$CONF" | grep -oE '[0-9]+$' || true)
+USED=$({ grep -oE 'AllowedIPs = 10\\.8\\.1\\.[0-9]+' "$CONF" | grep -oE '[0-9]+$' || true; printf '%s\\n' ${reserved.join(' ') || '1'}; })
 N=2; while echo "$USED" | grep -qx "$N"; do N=$((N+1)); done
+[ "$N" -le 254 ] || { echo "AWG_FAIL: на сервере закончились адреса AmneziaWG (занято 253)" >&2; exit 1; }
 CIP=10.8.1.$N
 printf '%s' "$PSK" | awg set awg0 peer "$CPUB" preshared-key /dev/stdin allowed-ips \${CIP}/32
 printf '\\n[Peer]\\n# ${nm}\\nPublicKey = %s\\nPresharedKey = %s\\nAllowedIPs = %s/32\\n' "$CPUB" "$PSK" "$CIP" >> "$CONF"
@@ -1506,7 +1454,7 @@ else
   echo "HTTPS_ERR=$(grep -m1 -oE 'Detail: .*' /tmp/cb.log 2>/dev/null | cut -c9-240 | tr -d '\r\n')"
 fi
 `
-    : 'true'
+    : 'systemctl disable --now novpn-stunnel >/dev/null 2>&1 || true'
 }
 echo "PUSER=$PUSER"; echo "PPASS=$PPASS"
 echo "HTTP_PORT=${wantHttp ? '$HTTP_PORT' : ''}"
@@ -1727,22 +1675,65 @@ export async function sshCollect(serverId: string, want: CollectWant): Promise<C
   return parseCollect(await runScript(creds(serverId), collectScript(want), 90000), want);
 }
 
+/** Правка списка людей в Xray. Сериализуется по серверу: параллельные правки server.json
+ *  портили бы конфиг. По умолчанию — на ходу, без перезапуска (services/xrayClients.ts). */
+async function applyXrayClients(server: Server, change: XrayClientsChange): Promise<'same' | 'hot' | 'restart'> {
+  const script = xrayClientsScript(change, XRAY_IMAGE);
+  const out = await withServerLock(server.id, () => runScript(creds(server.id), script, 180000));
+  const mode = grab(out, 'XRAY_APPLY');
+  if (mode !== 'same' && mode !== 'hot' && mode !== 'restart') throw new Error('Не удалось изменить список ключей Xray на сервере.');
+  return mode;
+}
+
 export async function sshRevokeXray(server: Server, uuid: string): Promise<void> {
-  assertUuid(uuid); // защита от инъекции в python -c (значение может быть из импорта)
+  await applyXrayClients(server, { remove: [assertUuid(uuid)] });
+}
+
+export async function sshRevokeAwg(server: Server, publicKey: string): Promise<void> {
+  await revokeAwgPeers(server, [publicKey]);
+}
+
+async function revokeAwgPeers(server: Server, publicKeys: string[]): Promise<void> {
+  const keys = publicKeys.map(assertWgKey); // защита от инъекции (значение может быть из импорта)
   const script = `set -e
-python3 -c "import json;p='/opt/amnezia/xray/server.json';c=json.load(open(p));c['inbounds'][0]['settings']['clients']=[x for x in c['inbounds'][0]['settings']['clients'] if x.get('id')!='${uuid}'];json.dump(c,open(p,'w'),indent=2)"
-docker restart amnezia-xray >/dev/null
+${keys.map((k) => `awg set awg0 peer "${k}" remove || true`).join('\n')}
+PUBS="${keys.join(' ')}" python3 -c "import os,re;p='/etc/amnezia/amneziawg/awg0.conf';t=open(p).read()
+for k in os.environ['PUBS'].split(): t=re.sub(r'\\n\\[Peer\\][^\\[]*?PublicKey = '+re.escape(k)+r'[^\\[]*','\\n',t)
+open(p,'w').write(t)"
 echo OK`;
   await withServerLock(server.id, () => runScript(creds(server.id), script, 60000));
 }
 
-export async function sshRevokeAwg(server: Server, publicKey: string): Promise<void> {
-  assertWgKey(publicKey); // защита от инъекции в awg set / python (значение может быть из импорта)
-  const script = `set -e
-awg set awg0 peer "${publicKey}" remove || true
-PUB="${publicKey}" python3 -c "import os,re;p='/etc/amnezia/amneziawg/awg0.conf';t=open(p).read();pub=re.escape(os.environ['PUB']);t=re.sub(r'\\n\\[Peer\\][^\\[]*?PublicKey = '+pub+r'[^\\[]*','\\n',t);open(p,'w').write(t)"
-echo OK`;
-  await withServerLock(server.id, () => runScript(creds(server.id), script, 60000));
+/** Отозвать сразу несколько конфигов одного сервера — одним заходом на протокол, а не по
+ *  входу на каждый ключ. Возвращает id устройств с подтверждённым отзывом. */
+export async function sshRevokeMany(
+  server: Server,
+  items: Array<{ id: string; protocol: string; uuid?: string | null; publicKey?: string | null }>,
+): Promise<Set<string>> {
+  const ok = new Set<string>();
+  const xray = items.filter((i) => i.protocol === 'xray' && isUuid(i.uuid));
+  const awg = items.filter((i) => i.protocol === 'amneziawg' && isWgKey(i.publicKey));
+  // Без ключа отзывать на сервере нечего.
+  for (const i of items) if (i.protocol === 'xray' ? !i.uuid : !i.publicKey) ok.add(i.id);
+  let failed: unknown = null;
+  if (xray.length) {
+    try {
+      await applyXrayClients(server, { remove: xray.map((i) => i.uuid!) });
+      for (const i of xray) ok.add(i.id);
+    } catch (e) {
+      failed = e;
+    }
+  }
+  if (awg.length) {
+    try {
+      await revokeAwgPeers(server, awg.map((i) => i.publicKey!));
+      for (const i of awg) ok.add(i.id);
+    } catch (e) {
+      failed = e;
+    }
+  }
+  if (failed && ok.size === 0) throw failed;
+  return ok;
 }
 
 // Пересборка /etc/3proxy/3proxy.cfg (python, запускается на сервере): читает
@@ -2321,6 +2312,11 @@ RELAY_DD
 cat > "$DIR/tn.json" <<'RELAY_TN'
 ${relayXrayConfig(specs, 'tunnel')}
 RELAY_TN
+# Набор не изменился и пересыльщик работает — не трогаем: пересоздание рвёт всех, кто идёт
+# через этот сервер.
+if docker ps --format '{{.Names}} {{.Image}}' | grep -qxF "novpn-relay $IMG" && [ -f "$DIR/config.json" ] && { cmp -s "$DIR/dd.json" "$DIR/config.json" || cmp -s "$DIR/tn.json" "$DIR/config.json"; }; then
+  echo "RELAY_OK=${specs.length}"; exit 0
+fi
 if docker run --rm -v "$DIR:$DIR:ro" "$IMG" xray -test -c "$DIR/dd.json" >/dev/null 2>&1; then cp "$DIR/dd.json" "$DIR/config.json"
 elif docker run --rm -v "$DIR:$DIR:ro" "$IMG" xray -test -c "$DIR/tn.json" >/dev/null 2>&1; then cp "$DIR/tn.json" "$DIR/config.json"
 else

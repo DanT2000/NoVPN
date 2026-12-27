@@ -1621,7 +1621,7 @@ function ServerEditForm({ server, onClose, initialTab = 'main' }: { server: Serv
       text:
         'Панель по SSH соберёт на сервере 3proxy и настроит выбранные типы.' +
         (pxHttps ? ' Для HTTPS дополнительно поставит certbot/stunnel и выпустит TLS-сертификат (нужен домен и свободный порт 80).' : '') +
-        ' Операция занимает несколько минут.',
+        ' На сервере останутся только отмеченные типы. Операция занимает несколько минут.',
       confirmLabel: 'Установить',
       onConfirm: () => runInstallProxies(),
     });

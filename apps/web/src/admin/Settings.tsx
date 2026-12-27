@@ -3,7 +3,7 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import type { AppSettings, UserProtocol, ReserveLimits } from '@novpn/shared';
-import { RU_WHITELIST_ROUTES, RESERVE_DEFAULTS } from '@novpn/shared';
+import { RU_WHITELIST_ROUTES, RESERVE_DEFAULTS, INACTIVE_DELETE_DAYS_DEFAULT } from '@novpn/shared';
 import { useApp } from '../store/AppStore';
 import { api } from '../api';
 import type { PanelUpdateState } from '../api/types';
@@ -58,6 +58,11 @@ export function Settings() {
   const [codeAttempts, setCodeAttempts] = useState(s?.codeAttempts ?? 5);
   const [codeCooldownMin, setCodeCooldownMin] = useState(s?.codeCooldownMin ?? 15);
   const [inactiveDisableDays, setInactiveDisableDays] = useState(s?.inactiveDisableDays ?? 0);
+  // Удаление тех, кто давно не пользуется: 0 — никогда.
+  const [inactiveDeleteDays, setInactiveDeleteDays] = useState(s?.inactiveDeleteDays ?? INACTIVE_DELETE_DAYS_DEFAULT);
+  // Куда писать, если доступ закончился. Пусто — «обратитесь к администратору» без кнопки.
+  const [contactUrl, setContactUrl] = useState(s?.contactUrl ?? '');
+  const [botFeedback, setBotFeedback] = useState(s?.botFeedback === true);
   const [codeLoginDays, setCodeLoginDays] = useState(s?.codeLoginDays ?? 15);
   // Имя бренда/сервиса (метка конфигов #<бренд>-устройство и Profile-Title подписки).
   // Пусто → фолбэк на APP_NAME на бэке (по умолчанию «NoVPN»).
@@ -252,6 +257,9 @@ export function Settings() {
     codeAttempts !== (s.codeAttempts ?? 5) ||
     codeCooldownMin !== (s.codeCooldownMin ?? 15) ||
     inactiveDisableDays !== (s.inactiveDisableDays ?? 0) ||
+    inactiveDeleteDays !== (s.inactiveDeleteDays ?? INACTIVE_DELETE_DAYS_DEFAULT) ||
+    contactUrl.trim() !== (s.contactUrl ?? '') ||
+    botFeedback !== (s.botFeedback === true) ||
     codeLoginDays !== (s.codeLoginDays ?? 15) ||
     xrayWhitelist !== (s.xrayWhitelist !== false) ||
     brandName !== (s.brandName ?? '') ||
@@ -277,6 +285,9 @@ export function Settings() {
         codeAttempts,
         codeCooldownMin,
         inactiveDisableDays,
+        inactiveDeleteDays,
+        contactUrl: contactUrl.trim(),
+        botFeedback,
         codeLoginDays,
         xrayWhitelist,
         brandName: brandName.trim(),
@@ -600,6 +611,33 @@ export function Settings() {
             ) : null}
           </Panel>
 
+          {/* Связь с администратором — показывается только при проблеме с подпиской */}
+          <Panel title="Связь с администратором">
+            <div className="body small muted" style={{ marginBottom: 10 }}>
+              Когда срок истёк, трафик кончился или доступ отключён, человек видит вместо серверов
+              причину и кнопку, куда писать. Если ничего не указать — просто «Обратитесь к администратору».
+            </div>
+            <Field label="Куда писать">
+              <input
+                className="input"
+                placeholder="@ник, ссылка или почта"
+                value={contactUrl}
+                onChange={(e) => setContactUrl(e.target.value)}
+              />
+            </Field>
+            <label className="row" style={{ gap: 12, alignItems: 'flex-start', justifyContent: 'space-between', marginTop: 12 }}>
+              <span>
+                <span style={{ fontWeight: 600 }}>Писать администратору через бота</span>
+                <span className="body small muted" style={{ display: 'block', marginTop: 2 }}>
+                  В боте появится кнопка «Написать администратору». Сообщения придут вам, ответить можно
+                  прямо в Telegram — человек получит ответ от бота.
+                  {botFeedback && !adminChatId.trim() ? ' Укажите выше свой Telegram-ID — без него не заработает.' : ''}
+                </span>
+              </span>
+              <Toggle on={botFeedback} onChange={setBotFeedback} ariaLabel="Писать администратору через бота" />
+            </label>
+          </Panel>
+
           {/* Объявления в приложениях — сохраняются сразу, мимо общей кнопки «Сохранить» */}
           <AnnouncementsPanel />
 
@@ -687,6 +725,24 @@ export function Settings() {
               Если устройство не выходит на связь дольше указанного срока, оно автоматически
               отключается. Отслеживается активность AmneziaWG (по рукопожатию). Xray работает
               одной подпиской на всех устройствах, поэтому авто-отключение к нему не применяется.
+            </div>
+          </Panel>
+
+          {/* Автоудаление тех, кто давно не пользуется */}
+          <Panel title="Давно не пользуются">
+            <Field label="Удалять человека, если не было подключений, дней (0 — не удалять)">
+              <input
+                className="input"
+                type="number"
+                min={0}
+                value={inactiveDeleteDays}
+                onChange={(e) => setInactiveDeleteDays(numOr(e.target.value, INACTIVE_DELETE_DAYS_DEFAULT))}
+                style={{ maxWidth: 200 }}
+              />
+            </Field>
+            <div className="body small muted" style={{ marginTop: 8 }}>
+              Считается любая активность: трафик, обновление подписки, вход в кабинет, сообщение боту.
+              За неделю до удаления придёт сообщение администратору. Меньше 30 дней поставить нельзя.
             </div>
           </Panel>
 

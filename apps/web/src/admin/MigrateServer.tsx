@@ -99,10 +99,13 @@ export function MigrateServer() {
     setPct(5);
     setStep(2);
     try {
-      await api.editServer(server.id, { sshHost: host.trim(), sshPort: Number(sshPort) || 22, sshUser: sshUser.trim() || 'root', secret: secret.trim() });
       // migrate:true — сервер откажет заранее, если приватных ключей нет (иначе «успешный»
       // перенос оказался бы чистой установкой с новыми ключами = все конфиги мертвы).
-      await api.provisionServer(server.id, comps, undefined, { migrate: true });
+      // Доступ к новому серверу уходит этим же запросом: панель запишет его только после проверки.
+      await api.provisionServer(server.id, comps, undefined, {
+        migrate: true,
+        ssh: { host: host.trim(), port: Number(sshPort) || 22, user: sshUser.trim() || 'root', secret: secret.trim() },
+      });
       const deadline = Date.now() + 12 * 60_000;
       let pollFails = 0;
       const poll = async (): Promise<void> => {

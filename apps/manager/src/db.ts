@@ -587,6 +587,15 @@ for (const stmt of [
   // Общий лимит устройств (1.7.17): ok — работает, off — отключено человеком/админом,
   // over — новое устройство сверх лимита (не пустили; в лимите не считается).
   "ALTER TABLE sub_clients ADD COLUMN state TEXT NOT NULL DEFAULT 'ok'",
+  // Автоочистка людей (1.10.0): последнее обращение (подписка, кабинет, бот) — в том числе
+  // неудачное, и отметка, что админа предупредили о скором удалении.
+  'ALTER TABLE users ADD COLUMN last_request_at TEXT',
+  'ALTER TABLE users ADD COLUMN inactive_warned_at TEXT',
+  // Обратная связь через бота (1.10.0): какое сообщение у админа — чьё, чтобы ответ админа
+  // («Ответить» в Telegram) ушёл этому человеку.
+  'CREATE TABLE IF NOT EXISTS feedback_messages (admin_chat_id INTEGER NOT NULL, admin_msg_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, user_id TEXT, at TEXT NOT NULL, PRIMARY KEY (admin_chat_id, admin_msg_id))',
+  // Паспорт удалённых конфигов (1.10.0): без него их расход пропадал из истории трафика.
+  'CREATE TABLE IF NOT EXISTS deleted_devices (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, protocol TEXT, server_id TEXT, deleted_at TEXT NOT NULL)',
 ]) {
   try {
     db.exec(stmt);
@@ -661,6 +670,11 @@ try {
     { id: 'rs_antifilter_community', title: 'Antifilter Community · домены', url: 'https://community.antifilter.download/list/domains.lst' },
   ];
   const have = new Set((db.prepare("SELECT url FROM routing_sources WHERE dataset = 'upstream'").all() as Array<{ url: string }>).map((r) => r.url));
+  // Уже предлагавшиеся источники второй раз не добавляем: удалённый админом источник
+  // возвращался при каждом перезапуске панели.
+  const seededRow = db.prepare("SELECT value FROM app_settings WHERE key = 'routing-sources-seeded'").get() as { value: string } | undefined;
+  const seeded: string[] = seededRow ? (JSON.parse(seededRow.value) as string[]) : [];
+  for (const u of seeded) have.add(u);
   let next = ((db.prepare("SELECT MAX(priority) AS m FROM routing_sources WHERE dataset = 'upstream'").get() as { m: number | null }).m ?? -1) + 1;
   const ins = db.prepare(
     `INSERT OR IGNORE INTO routing_sources(id, dataset, title, url, format, action, enabled, priority, created_at)
@@ -686,6 +700,9 @@ try {
     let tgPriority = 0;
     for (const s of tgMissing) ins.run(s.id, s.title, s.url, tgPriority++, new Date().toISOString());
   }
+  db.prepare("INSERT INTO app_settings(key, value) VALUES('routing-sources-seeded', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+    JSON.stringify([...new Set([...seeded, ...DEFAULT_SOURCES.map((s) => s.url), ...TG_SOURCES.map((s) => s.url)])]),
+  );
 
   // Унаследованный источник и сидированный itdoginfo — один и тот же URL: второй
   // экземпляр убираем (кеш у обоих одинаковый).

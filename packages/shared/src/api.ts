@@ -16,6 +16,8 @@ export interface ApiError {
     | 'unauthorized'
     | 'server';
   message: string;
+  /** Куда писать, если доступ закрыт: контакт из настроек или ссылка на бота. */
+  contact?: { url: string; label: string } | null;
 }
 
 /** POST /api/public/check-code */

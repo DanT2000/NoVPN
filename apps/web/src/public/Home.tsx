@@ -4,19 +4,22 @@ import { api } from '../api';
 import { CodeInput } from '../components/CodeInput';
 
 export function Home() {
-  const { setPublicUser, goPublic, reloadPublic, linkNotice } = useApp();
+  const { setPublicUser, goPublic, reloadPublic, linkNotice, linkContact } = useApp();
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [contact, setContact] = useState<{ url: string; label: string } | null>(null);
   const [checking, setChecking] = useState(false);
 
   const submit = async () => {
     if (code.length !== 6 || checking) return;
     setChecking(true);
     setError(null);
+    setContact(null);
     try {
       const res = await api.checkCode(code);
       if ('error' in res) {
         setError(res.error.message);
+        setContact(res.error.contact ?? null);
         return;
       }
       setPublicUser(res.user);
@@ -44,6 +47,7 @@ export function Home() {
         {linkNotice ? (
           <div className="notice notice-red" style={{ marginBottom: 20 }}>
             {linkNotice}
+            <ContactLink contact={linkContact} />
           </div>
         ) : (
           <div className="notice" style={{ marginBottom: 20 }}>
@@ -60,6 +64,7 @@ export function Home() {
         {error ? (
           <div className="notice notice-red" style={{ marginBottom: 16 }}>
             {error}
+            <ContactLink contact={contact} />
           </div>
         ) : null}
 
@@ -77,6 +82,18 @@ export function Home() {
           NoVPN · управление доступами
         </span>
       </div>
+    </div>
+  );
+}
+
+/** «Написать администратору» — только если в настройках указано, куда писать. */
+function ContactLink({ contact }: { contact: { url: string; label: string } | null }) {
+  if (!contact) return null;
+  return (
+    <div style={{ marginTop: 10 }}>
+      <a className="btn btn-secondary btn-sm" href={contact.url} target="_blank" rel="noreferrer">
+        {contact.label}
+      </a>
     </div>
   );
 }

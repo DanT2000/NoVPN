@@ -13,7 +13,7 @@ import type {
   User,
 } from '@novpn/shared';
 import type { AdmitVerdict } from './lib/devices.js';
-import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, parseGroupRuleKeys, pickGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf, entryOutbound, entryProxyUrl, entryDefaultLabel, parseEntryLines, relayKind, relayVariantIds, RELAY_MAX, ENTRY_KIND_TITLE } from '@novpn/shared';
+import { buildWhitelistXrayConfig, effectiveGroupRules, groupDiff, hasGroupRules, parseGroupRuleKeys, pickGroupRules, GROUP_RULE_KEYS, GROUP_RULE_LABELS, cleanRelayName, cleanRelayIcon, reserveKindOf, entryOutbound, entryProxyUrl, entryDefaultLabel, parseEntryLines, relayKind, relayVariantIds, RELAY_MAX, ENTRY_KIND_TITLE, INACTIVE_DELETE_DAYS_DEFAULT } from '@novpn/shared';
 import type { ProxyFallback, GroupRules, GroupApplyPreview, Server, ServerRelay, EntryProxyScheme } from '@novpn/shared';
 import { config } from './config.js';
 import { requireAdmin, requireUserOrAdmin } from './middleware/auth.js';
@@ -25,10 +25,11 @@ import type { InstallCheck } from './services/sshServer.js';
 import { saveServerKeys, saveServerProxy, getServerProxy, getServerKeys, deleteServerKeys } from './services/keyvault.js';
 import { decryptSecret, encryptSecret, encConf, maskTail, randomToken } from './lib/crypto.js';
 import { normCount, normGb, normExpiry } from './lib/validate.js';
-import { createXrayCfg, createAwgCfg, issueForUser, withUserIssueLock, issueProxyForUser, revokeUserAccessOnServers, revokeDeviceOnServer } from './services/issue.js';
+import { createXrayCfg, createAwgCfg, issueForUser, withUserIssueLock, issueProxyForUser, revokeUserAccessOnServers, revokeDeviceOnServer, deleteUserEverywhere } from './services/issue.js';
 import { createBackup, decryptBackup, restoreBackup } from './services/backup.js';
 import { vpnLinkFromConf } from './services/amneziaLink.js';
-import { renderSubPage } from './services/subPage.js';
+import { renderStopPage, renderSubPage } from './services/subPage.js';
+import { accessStop, contactFor, parseContact, stopMessage, type AccessStop } from './services/access.js';
 import * as appFiles from './services/appFiles.js';
 import { resolveTgProxyUrl, restartBot, tgApi, broadcastToLinked } from './services/telegram.js';
 import { rotateSubscription, selfRotateWaitMin } from './services/rotate.js';
@@ -37,7 +38,7 @@ import { isDefaultAdminPassword, setAdminPassword, verifyAdminPassword } from '.
 import * as repo from './repo.js';
 import * as backupRepo from './backupRepo.js';
 import { refreshBackup } from './services/backupSync.js';
-import { relaySpecsOf, checkRelayAndSave, relayCheckSni } from './services/relays.js';
+import { reapplyRelaysFor, relaySpecsOf, checkRelayAndSave, relayCheckSni } from './services/relays.js';
 import { fetchSubItems, probeItems, probeLink, probeProxy } from './services/entries.js';
 import { checkMirror } from './services/routingSync.js';
 import * as autoroute from './services/autoroute.js';
@@ -266,20 +267,24 @@ function safeAsync(fn: (req: Request, res: express.Response) => Promise<unknown>
   };
 }
 
+// Любое обращение к подписке — признак, что человек ещё пользуется (или пытается): по нему
+// автоочистка отличает брошенный доступ от живого. Само обращение ничего не меняет.
+router.use('/sub/:token', (req, _res, next) => {
+  repo.noteSubRequest(String(req.params.token ?? ''));
+  next();
+});
+
 router.get('/sub/:token', safeAsync(async (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
-  if (!u || !u.isActive) return res.status(404).send('');
-  if (u.expiresAt && new Date(u.expiresAt) < new Date()) return res.status(404).send('');
-
-  // Квота исчерпана — не отдаём конфиги (клиент увидит это по Subscription-Userinfo
-  // ниже и перестанет подключаться). Раньше подписка продолжала слать конфиги
-  // даже при превышении лимита трафика.
-  const overQuota = u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb;
+  if (!u) return res.status(404).send('');
+  // Доступ закрыт (отключён, срок, лимит) — вместо серверов причина и куда писать.
+  const stop = accessStop(u);
+  if (stop) return sendStop(res, req, 'links', stop, u);
   // Разрешённый сервер без Xray-конфига — выдаём и ждём до нескольких секунд (waitAutoIssue).
-  if (!overQuota) await waitAutoIssue(u);
+  await waitAutoIssue(u);
   // Одна подписка = ОДИН Xray-конфиг на сервер (дедуп на чтении — см. repo). Варианты
   // «через промежуточный сервер» — после обычных: позиции прежних профилей не сдвигаются.
-  const baseEntries = overQuota ? [] : repo.subscriptionXrayEntries(u.id);
+  const baseEntries = repo.subscriptionXrayEntries(u.id);
   // Цепочки (вход-прокси, чужой сервер) ссылкой не выразить — в списке ссылок только входы
   // через наш сервер.
   const links = [...baseEntries.map((e) => e.link), ...repo.subscriptionRelayEntries(u.id, baseEntries, false).map((e) => e.link)];
@@ -307,19 +312,14 @@ router.get('/sub/:token', safeAsync(async (req, res) => {
   }
 
   const dv = admitClient(u, req as never);
-  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'links', deviceDenial(dv, u.deviceLimit));
+  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'links', deviceDenial(dv, u.deviceLimit), u.id);
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'links');
   // Заголовки, которые читают клиенты подписок.
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store, private'); // тело = конфиги пользователя, не кэшировать
   res.setHeader('Profile-Title', `base64:${Buffer.from(repo.brandName(), 'utf8').toString('base64')}`);
   res.setHeader('Profile-Update-Interval', '12');
-  if (u.trafficLimitGb != null) {
-    const total = Math.round(u.trafficLimitGb * 1e9);
-    const used = Math.round((u.trafficUsedGb ?? 0) * 1e9);
-    const expire = u.expiresAt ? Math.floor(new Date(u.expiresAt).getTime() / 1000) : 0;
-    res.setHeader('Subscription-Userinfo', `upload=0; download=${used}; total=${total}; expire=${expire}`);
-  }
+  setUserinfo(res, u);
   setHappAnnounce(res, req as never);
   res.send(Buffer.from(links.join('\n'), 'utf8').toString('base64'));
 }));
@@ -373,34 +373,82 @@ function appOnlyBlocks(u: { appOnly?: boolean }, req: { headers: Record<string, 
 
 export const APP_ONLY_TITLE = '⚠ Подключайтесь через приложение NoVPN';
 
-/** Вместо конфигов — один нерабочий профиль, чьё название и есть сообщение (его видно в
- *  списке серверов любого приложения), плюс объявление подписки для Happ. */
-function sendAppOnlyStub(res: import('express').Response, req: Request, kind: 'links' | 'json', msg?: { title: string; text: string }): void {
+/** Расход, лимит и срок — приложения показывают их в шапке подписки. total=0 — без лимита,
+ *  expire=0 — без срока. Без лимита и срока заголовок не нужен. */
+function setUserinfo(res: import('express').Response, u: { trafficLimitGb?: number | null; trafficUsedGb?: number | null; expiresAt?: string | null }): void {
+  if (u.trafficLimitGb == null && !u.expiresAt) return;
+  const total = u.trafficLimitGb != null ? Math.round(u.trafficLimitGb * 1e9) : 0;
+  const used = Math.round((u.trafficUsedGb ?? 0) * 1e9);
+  const expire = u.expiresAt ? Math.floor(new Date(u.expiresAt).getTime() / 1000) : 0;
+  res.setHeader('Subscription-Userinfo', `upload=0; download=${used}; total=${total}; expire=${expire}`);
+}
+
+/** Доступ закрыт. Браузеру — страница с причиной и кнопкой, чужому приложению — «серверы»,
+ *  чьи названия и есть сообщение. Нашему приложению — 404, как раньше: по нему оно держит
+ *  сохранённые серверы, а причину и контакт берёт из meta.json и рисует свою карточку. */
+function sendStop(
+  res: import('express').Response,
+  req: Request,
+  kind: 'links' | 'json',
+  stop: AccessStop,
+  u: NonNullable<ReturnType<typeof repo.getUser>>,
+): unknown {
+  if (isOwnApp(req as never)) return res.status(404).send('');
+  const contact = contactFor(u.id);
+  const base = repo.publicBaseUrl(reqOrigin(req));
+  if (String(req.headers.accept ?? '').includes('text/html')) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, private');
+    return res.send(renderStopPage({ appName: repo.brandName(), userName: u.name, stop, contact }));
+  }
+  setUserinfo(res, u);
+  // Эта же ссылка, открытая в браузере, показывает причину и кнопку «Написать».
+  if (base) res.setHeader('profile-web-page-url', `${base}/sub/${encodeURIComponent(String(req.params.token ?? ''))}`);
+  return sendAppOnlyStub(res, req, kind, { title: stop.title, text: stopMessage(stop, contact) }, u.id, true);
+}
+
+/** Вместо конфигов — нерабочий профиль, чьё название и есть сообщение (его видно в списке
+ *  серверов любого приложения), плюс объявление подписки для Happ. Второй строкой — куда
+ *  писать (askAdmin или когда у админа указан контакт). */
+function sendAppOnlyStub(
+  res: import('express').Response,
+  req: Request,
+  kind: 'links' | 'json',
+  msg?: { title: string; text: string },
+  userId?: string,
+  askAdmin = false,
+): void {
   const download = `${repo.publicBaseUrl(reqOrigin(req))}/download`;
-  const title = msg?.title ?? APP_ONLY_TITLE;
+  const titles = [msg?.title ?? APP_ONLY_TITLE];
+  const contact = msg ? contactFor(userId) : null;
+  if (contact) titles.push(`✉ Администратор: ${contact.hint}`);
+  else if (askAdmin) titles.push('✉ Обратитесь к администратору');
+  // Кнопка «Поддержка» в Happ: только ссылка, почта туда не ставится.
+  if (contact && /^https:/i.test(contact.url)) res.setHeader('support-url', contact.url);
   res.setHeader('Content-Type', kind === 'json' ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('Profile-Title', `base64:${Buffer.from(repo.brandName(), 'utf8').toString('base64')}`);
-  res.setHeader('Profile-Update-Interval', '12');
+  // Доступ закрыт — проверяем каждый час: продлили, и серверы вернулись сами.
+  res.setHeader('Profile-Update-Interval', askAdmin ? '1' : '12');
   const note = msg?.text ?? `Этой подпиской пользуйтесь только в приложении NoVPN. Скачать: ${download}`;
   res.setHeader('announce', `base64:${Buffer.from(note.slice(0, 200), 'utf8').toString('base64')}`);
   const uuid = '00000000-0000-4000-8000-000000000000';
   if (kind === 'links') {
-    const link = `vless://${uuid}@127.0.0.1:1?encryption=none&security=none&type=tcp#${encodeURIComponent(title)}`;
-    res.send(Buffer.from(link, 'utf8').toString('base64'));
+    // Порты разные: одинаковые адреса часть приложений схлопывает в одну строку.
+    const links = titles.map((t, i) => `vless://${uuid}@127.0.0.1:${i + 1}?encryption=none&security=none&type=tcp#${encodeURIComponent(t)}`);
+    res.send(Buffer.from(links.join('\n'), 'utf8').toString('base64'));
     return;
   }
-  res.send(
-    JSON.stringify({
-      remarks: title,
-      log: { loglevel: 'warning' },
-      outbounds: [
-        { tag: 'proxy', protocol: 'vless', settings: { vnext: [{ address: '127.0.0.1', port: 1, users: [{ id: uuid, encryption: 'none' }] }] } },
-        { tag: 'block', protocol: 'blackhole' },
-      ],
-      routing: { rules: [{ type: 'field', network: 'tcp,udp', outboundTag: 'block' }] },
-    }),
-  );
+  const configs = titles.map((remarks, i) => ({
+    remarks,
+    log: { loglevel: 'warning' },
+    outbounds: [
+      { tag: 'proxy', protocol: 'vless', settings: { vnext: [{ address: '127.0.0.1', port: i + 1, users: [{ id: uuid, encryption: 'none' }] }] } },
+      { tag: 'block', protocol: 'blackhole' },
+    ],
+    routing: { rules: [{ type: 'field', network: 'tcp,udp', outboundTag: 'block' }] },
+  }));
+  res.send(JSON.stringify(configs.length === 1 ? configs[0] : configs));
 }
 
 /** Название приложения по заголовкам запроса подписки. Наше приложение с 0.2.15/0.3.x
@@ -605,7 +653,6 @@ function buildUserXrayFull(
   u: NonNullable<ReturnType<typeof repo.getUser>>,
   links: string[],
   srv: ReturnType<typeof repo.getServer>,
-  overQuota: boolean,
   profile: 'smart' | 'full' = 'smart',
   useGeoDat = false,
   /** Вход: через наш сервер ссылки уже указывают на промежуточный (repo.relayXrayLink);
@@ -647,7 +694,7 @@ function buildUserXrayFull(
   const proxies: ProxyFallback[] = [];
   // Вход через промежуточный сервер — без аварийных прокси выхода: они на том же адресе
   // выхода, путь до которого и обходим.
-  if (!overQuota && !via) {
+  if (!via) {
     for (const row of repo.listProxyAccountRowsOfUser(u.id)) {
       if (srv && row.server_id !== srv.id) continue; // аварийка только со СВОЕГО сервера
       const view = repo.buildProxyAccountView(row);
@@ -726,12 +773,7 @@ function sendUserXrayFull(
   res.setHeader('Cache-Control', 'no-store, private'); // полный конфиг с ключами, не кэшировать
   res.setHeader('Profile-Title', `base64:${Buffer.from(repo.brandName(), 'utf8').toString('base64')}`);
   res.setHeader('Profile-Update-Interval', '12');
-  if (u.trafficLimitGb != null) {
-    const total = Math.round(u.trafficLimitGb * 1e9);
-    const used = Math.round((u.trafficUsedGb ?? 0) * 1e9);
-    const expire = u.expiresAt ? Math.floor(new Date(u.expiresAt).getTime() / 1000) : 0;
-    res.setHeader('Subscription-Userinfo', `upload=0; download=${used}; total=${total}; expire=${expire}`);
-  }
+  setUserinfo(res, u);
   res.send(json);
 }
 
@@ -742,17 +784,17 @@ function sendUserXrayFull(
 // один JSON-объект (прежнее поведение, совместимость с уже добавленными ссылками).
 router.get('/sub/:token/full', safeAsync(async (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
-  if (!u || !u.isActive) return res.status(404).send('');
-  if (u.expiresAt && new Date(u.expiresAt) < new Date()) return res.status(404).send('');
-  const overQuota = u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb;
-  if (!overQuota) await waitAutoIssue(u);
+  if (!u) return res.status(404).send('');
+  const stop = accessStop(u);
+  if (stop) return sendStop(res, req, 'json', stop, u);
+  await waitAutoIssue(u);
   // Старейший конфиг первым: у уже подключённых людей первый профиль в приложении
   // остаётся их исходным сервером (entries идут новые-первыми — разворачиваем).
-  const entries = (overQuota ? [] : repo.subscriptionXrayEntries(u.id)).reverse();
+  const entries = repo.subscriptionXrayEntries(u.id).reverse();
   const geoDat = wantsGeoDat(req as never);
   const thirdParty = isThirdPartyClient(req as never) && !u.fullAccess;
   const dv = admitClient(u, req as never);
-  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'json', deviceDenial(dv, u.deviceLimit));
+  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'json', deviceDenial(dv, u.deviceLimit), u.id);
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'json');
   const parts: string[] = [];
   // Включён ли «Доступ в локалку» хоть у одного сервера подписки: тогда для Happ
@@ -768,7 +810,7 @@ router.get('/sub/:token/full', safeAsync(async (req, res) => {
     // Один конфиг на ПРОФИЛЬ: сервер с обоими режимами даёт два — умный первым,
     // «Полный VPN» вторым (если разрешён пользователю). Порядок 1:1 с meta.profiles[].
     for (const profile of profilesFor(u, srv, thirdParty)) {
-      const json = buildUserXrayFull(u, [e.link], srv, overQuota, profile, geoDat);
+      const json = buildUserXrayFull(u, [e.link], srv, profile, geoDat);
       if (json) parts.push(json);
     }
   }
@@ -778,7 +820,7 @@ router.get('/sub/:token/full', safeAsync(async (req, res) => {
     if (!srv) continue;
     const via = subVia(r, srv.host);
     for (const profile of profilesFor(u, srv, thirdParty)) {
-      const json = buildUserXrayFull(u, [r.link], srv, overQuota, profile, geoDat, via);
+      const json = buildUserXrayFull(u, [r.link], srv, profile, geoDat, via);
       if (json) parts.push(json);
     }
   }
@@ -817,15 +859,18 @@ router.get('/sub/:token/meta.json', safeAsync(async (req, res) => {
   // нет → 403 с машинно-читаемой причиной. И то, и другое — ответ панели, то есть
   // авторитетный сигнал: клиент перестаёт предлагать профили.
   if (!u) return res.status(404).json(err('not_found', 'Подписка не найдена.'));
-  if (!u.isActive) return res.status(403).json(err('disabled', 'Доступ отключён. Обратитесь к администратору.'));
-  if (u.expiresAt && new Date(u.expiresAt) < new Date())
-    return res.status(403).json(err('expired', 'Срок действия доступа истёк.'));
-  if (u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb)
-    return res.status(403).json(err('traffic', 'Лимит трафика исчерпан.'));
+  // title и contact — для карточки в приложении (с desktop 0.3.60 / Android 0.2.20); старые
+  // приложения показывают message, поэтому в нём есть и причина, и куда писать.
+  const denial = (d: { type: string; title: string; text: string }, message: string) => {
+    const c = contactFor(u.id);
+    return { error: { type: d.type, message, title: d.title, text: d.text, contact: c ? { url: c.url, label: c.label } : null } };
+  };
+  const stop = accessStop(u);
+  if (stop) return res.status(403).json(denial(stop, stopMessage(stop, contactFor(u.id))));
   const dv = admitClient(u, req as never, true);
   if (dv !== 'ok') {
     const d = deviceDenial(dv, u.deviceLimit);
-    return res.status(403).json(err(d.type, d.text));
+    return res.status(403).json(denial(d, d.text));
   }
   await waitAutoIssue(u);
   const origin = reqOrigin(req as never);
@@ -938,12 +983,9 @@ router.get('/sub/:token/meta.json', safeAsync(async (req, res) => {
 // что у обычной подписки — на устройстве его разбирает тот же движок.
 router.get('/sub/:token/backup', (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
-  if (!u || !u.isActive) return res.status(404).send('');
-  // Тот же гейт, что у основной подписки: истёкшему пользователю резерв не выдаём.
-  if (u.expiresAt && new Date(u.expiresAt) < new Date()) return res.status(404).send('');
-  // И исчерпавшему лимит трафика — тоже: основная подписка ему конфигов уже не отдаёт,
-  // а резерв — это чужие серверы, доступ к которым панель отозвать не может.
-  if (u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb) return res.status(404).send('');
+  // Тот же гейт, что у основной подписки: доступ закрыт — резерва нет. Это чужие серверы,
+  // доступ к которым панель отозвать не может.
+  if (!u || accessStop(u)) return res.status(404).send('');
   // Клиент может запросить конкретную КОРЗИНУ: ?kind=whitelist|outage. Без параметра —
   // обе доступные (обратная совместимость со старыми клиентами, тянущими весь пул).
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'links');
@@ -1124,15 +1166,15 @@ router.post('/sub/:token/backup/usage', (req, res) => {
 // В приложении = отдельный профиль на сервер. Ссылки формируются в bootstrap.servers[].subLink.
 router.get('/sub/:token/server/:id/full', (req, res) => {
   const u = repo.getUserBySubToken(String(req.params.token ?? ''));
-  if (!u || !u.isActive) return res.status(404).send('');
-  if (u.expiresAt && new Date(u.expiresAt) < new Date()) return res.status(404).send('');
+  if (!u) return res.status(404).send('');
+  const stop = accessStop(u);
+  if (stop) return sendStop(res, req, 'json', stop, u);
   const serverId = String(req.params.id ?? '');
   // Доступ строго как у subscriptionXrayLinks: сервер разрешён, xray-протокол, не отвязан.
   if (!u.allowedProtocols.includes('xray') || !u.allowedServers.includes(serverId)) return res.status(404).send('');
   const srv = repo.getServer(serverId);
   if (!srv || srv.detached || !srv.protocols.includes('xray')) return res.status(404).send('');
-  const overQuota = u.trafficLimitGb != null && (u.trafficUsedGb ?? 0) >= u.trafficLimitGb;
-  let links = overQuota ? [] : repo.subscriptionXrayLinks(u.id, serverId);
+  let links = repo.subscriptionXrayLinks(u.id, serverId);
   // ?via=<вариант> — тот же сервер, но через вход (если он этому человеку показан).
   const viaId = String(req.query.via ?? '');
   let via: SubVia | undefined;
@@ -1142,17 +1184,17 @@ router.get('/sub/:token/server/:id/full', (req, res) => {
       .find((x) => x.variantId === viaId);
     if (!r) return res.status(404).send('');
     via = subVia(r, srv.host);
-    links = overQuota ? [] : [r.link];
+    links = [r.link];
   }
   // ?profile=full — отдельный импорт профиля «Полный VPN» (только если он положен).
   const wanted = String(req.query.profile ?? '') === 'full' ? 'full' : 'smart';
   const dv = admitClient(u, req as never);
-  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'json', deviceDenial(dv, u.deviceLimit));
+  if (dv !== 'ok') return sendAppOnlyStub(res, req as never, 'json', deviceDenial(dv, u.deviceLimit), u.id);
   if (appOnlyBlocks(u, req as never)) return sendAppOnlyStub(res, req as never, 'json');
   const allowed = profilesFor(u, srv, isThirdPartyClient(req as never) && !u.fullAccess);
   const profile = allowed.includes(wanted) ? wanted : allowed[0]!;
   const geoDat = wantsGeoDat(req as never);
-  const json = buildUserXrayFull(u, links, srv, overQuota, profile, geoDat, via);
+  const json = buildUserXrayFull(u, links, srv, profile, geoDat, via);
   if (!json) return res.status(404).send('');
   setHappAnnounce(res, req as never);
   // Пер-серверная подписка: маршрутизация Happ строго по ЭТОМУ серверу. Включён
@@ -1183,16 +1225,16 @@ router.get('/api/bootstrap', requireAdmin, (_req, res) => {
 // Данные публичной части. Без входа по коду — только справочники;
 // со входом — плюс свои устройства. Чужое не отдаётся никогда.
 router.get('/api/public/bootstrap', (req, res) => {
+  if (req.session?.userId) repo.noteUserRequest(String(req.session.userId));
   res.json(repo.buildPublicBootstrap(req.session?.userId, reqOrigin(req)));
 });
 
 /** Общие проверки доступа, одинаковые для входа по коду и по ссылке. */
-function accessError(u: User): { type: string; message: string } | null {
-  if (!u.isActive) return { type: 'disabled', message: 'Доступ отключён. Обратитесь к администратору.' };
-  if (u.expiresAt && new Date(u.expiresAt) < new Date()) return { type: 'expired', message: 'Срок действия доступа истёк.' };
-  if (u.trafficLimitGb != null && u.trafficUsedGb >= u.trafficLimitGb)
-    return { type: 'traffic', message: 'Лимит трафика исчерпан. Обратитесь к администратору.' };
-  return null;
+function accessError(u: User): { type: string; message: string; contact: { url: string; label: string } | null } | null {
+  const stop = accessStop(u);
+  if (!stop) return null;
+  const c = contactFor(u.id);
+  return { type: stop.type, message: stopMessage(stop, c), contact: c ? { url: c.url, label: c.label } : null };
 }
 
 // ── public: check code ──
@@ -1223,7 +1265,7 @@ router.post('/api/public/check-code', (req, res) => {
   // ответ был бы «бесплатным» зондом, отличающим существующий код от несуществующего.
   if (bad) {
     guard.noteFailure(ip);
-    return res.json(err(bad.type, bad.message));
+    return res.json({ error: bad });
   }
   // Вход по коду числом устройств НЕ ограничиваем: лимит относится к выпуску
   // AmneziaWG-устройств и проверяется при выдаче, а не при входе.
@@ -1245,7 +1287,7 @@ router.post('/api/public/token-login', (req, res) => {
   const u = token ? repo.getUserByAccessToken(token) : null;
   if (!u) return res.json(err('not_found', 'Ссылка недействительна. Попросите у администратора новую.'));
   const bad = accessError(u);
-  if (bad) return res.json(err(bad.type, bad.message));
+  if (bad) return res.json({ error: bad });
   req.session.regenerate((e) => {
     if (e) return res.status(500).json(err('server', 'Ошибка сессии, повторите вход.'));
     req.session.userId = u.id;
@@ -1262,7 +1304,7 @@ router.get('/api/public/resolve', (req, res) => {
   const u = token ? repo.getUserByAccessToken(token) : null;
   if (!u) return res.status(404).json(err('not_found', 'Ссылка недействительна. Попросите у администратора новую.'));
   const bad = accessError(u);
-  if (bad) return res.status(403).json(err(bad.type, bad.message));
+  if (bad) return res.status(403).json({ error: bad });
   const subToken = repo.getSubToken(u.id);
   if (!subToken) return res.status(404).json(err('not_found', 'Подписка ещё не выдана.'));
   // Как у всех выдаваемых ссылок: домен из настроек главнее, публичный адрес — только https
@@ -1284,7 +1326,7 @@ router.post('/api/public/rotate-subscription', requireUserOrAdmin, async (req, r
   const u = repo.getUser(String(userId));
   if (!u) return res.status(404).json(err('not_found', 'Пользователь не найден.'));
   const bad = accessError(u);
-  if (bad) return res.status(403).json(err(bad.type, bad.message));
+  if (bad) return res.status(403).json({ error: bad });
   const wait = selfRotateWaitMin(u.id);
   if (wait > 0) {
     return res.status(429).json(err('rate_limited', `Подписку недавно перевыпускали. Повторить можно через ${wait} мин.`));
@@ -1345,7 +1387,7 @@ router.post('/api/public/devices/:id/reissue', requireUserOrAdmin, async (req, r
     // трафика (в т.ч. enforcement квоты AWG/Xray). Админ (byAdmin) — без ограничений.
     if (!req.session.admin) {
       const bad = accessError(u);
-      if (bad) return res.status(403).json(err(bad.type, bad.message));
+      if (bad) return res.status(403).json({ error: bad });
     }
     const server = repo.getServer(d.serverId);
     if (!server) return res.status(404).json(err('not_found', 'Сервер этого конфига удалён. Выпустите новый конфиг.'));
@@ -1953,12 +1995,7 @@ router.post('/api/admin/users/:id/code', requireAdmin, (req, res) => {
 });
 
 router.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
-  const u = repo.getUser(req.params.id!);
-  const confirmed = u ? (await revokeUserAccessOnServers(u.id)).confirmed : []; // сначала снять доступ на серверах
-  repo.softDeleteUser(req.params.id!); // база: is_active=0, revoke_pending=1 (revoked_at пуст)
-  // Только подтверждённым отзывам ставим revoked_at (таймер автоочистки). Остальные
-  // остаются pending — sync повторит отзыв и подтвердит, прежде чем запись удалится.
-  for (const id of confirmed) repo.markDeviceRevokeConfirmed(id, true);
+  await deleteUserEverywhere(req.params.id!);
   res.json({ ok: true });
 });
 
@@ -2123,6 +2160,8 @@ router.patch('/api/admin/servers/:id', requireAdmin, (req, res) => {
     repo.updateServerFields(s.id, { agent: 'online', endpoint_ok: 1 });
   }
   repo.addLog(`Изменён сервер «${updated.name}»`);
+  // Входы шлют на адрес сервера — сменился адрес, обновляем их (фоном).
+  if (updated.host !== s.host) void reapplyRelaysFor(updated).catch(() => {});
   res.json(repo.getServer(s.id));
 });
 
@@ -2364,6 +2403,9 @@ async function runProvision(
         repo.addJobError(s.name, `Тест скорости после переноса: ${e instanceof Error ? e.message : 'ошибка'}`);
       }
     }
+    // Этот сервер принимает входы для других или сам доступен через них — возвращаем пробросы
+    // (после переустановки контейнера нет, порт мог смениться).
+    await reapplyRelaysFor(repo.getServer(s.id) ?? s);
     const guardWarnings: string[] = [];
     const g = guard ?? (restoring ? s.sshGuard : null);
     if (g && (g.bruteforce || g.allow.length)) {
@@ -2422,7 +2464,8 @@ async function runProvision(
 router.post('/api/admin/servers/:id/provision', requireAdmin, async (req, res) => {
   const s = repo.getServer(req.params.id!);
   if (!s) return res.status(404).json(err('not_found', 'Сервер не найден.'));
-  if (!(await sshHasSshAccess(s.id))) return res.status(400).json(err('ssh', 'Для сервера не задан SSH-доступ.'));
+  const newSsh = req.body?.migrate === true && !!req.body?.ssh?.host && !!req.body?.ssh?.secret;
+  if (!newSsh && !(await sshHasSshAccess(s.id))) return res.status(400).json(err('ssh', 'Для сервера не задан SSH-доступ.'));
   if (provisionStatus.get(s.id)?.state === 'running') return res.json({ ok: true, running: true });
   // Перенос на новый бокс (мастер «Перенести»): обещание — «те же ключи, все конфиги
   // живут». Без ПРИВАТНЫХ ключей в keyvault это была бы чистая установка с новыми
@@ -2431,6 +2474,18 @@ router.post('/api/admin/servers/:id/provision', requireAdmin, async (req, res) =
     const k = getServerKeys(s.host);
     if (!k?.xrayRealityPrivKey && !k?.awgServerPrivKey) {
       return res.status(400).json(err('no_keys', 'В панели нет приватных ключей этого сервера — перенос с сохранением конфигов невозможен. Используйте обычную переустановку (конфиги придётся перевыпустить).'));
+    }
+    // Доступ к новому серверу записываем ТОЛЬКО после этой проверки: раньше мастер менял его
+    // заранее, и при отказе панель теряла доступ к старому, ещё рабочему серверу.
+    const to = req.body?.ssh;
+    if (to?.host && to?.secret) {
+      repo.updateServerFields(s.id, {
+        ssh_host: String(to.host).trim(),
+        ssh_port: Number(to.port) || 22,
+        ssh_user: String(to.user ?? '').trim() || 'root',
+        ssh_pass_enc: encryptSecret(String(to.secret)),
+        ssh_key_enc: null,
+      });
     }
   }
   const comps: string[] = Array.isArray(req.body?.components) ? req.body.components : ['xray', 'amneziawg'];
@@ -2637,11 +2692,26 @@ router.post('/api/admin/servers/:id/install-proxies', requireAdmin, async (req, 
   const want = { http: !!b.http, https: !!b.https, socks: !!b.socks };
   if (!want.http && !want.https && !want.socks) return res.status(400).json(err('validation', 'Выберите хотя бы один тип прокси.'));
   try {
-    const p = await sshInstallProxies(s, want);
+    const had = new Set(s.protocols as string[]);
+    // Порты: у стоящих прокси — прежние (они в выданных ссылках), новым — свободные. Раньше
+    // всегда ставились 8080/1080/8443: занятый порт ронял прокси, а ссылки вели на старый.
+    const saved = repo.getEndpointPorts(s.host);
+    const used = [saved.xray];
+    const pick = async (was: boolean, savedPort: number, need: boolean): Promise<number> => {
+      const port = was || !need ? savedPort : await sshPickPort(s, 'tcp', savedPort, used).catch(() => savedPort);
+      used.push(port);
+      return port;
+    };
+    const portHttp = await pick(had.has('http') || had.has('https'), saved.http, want.http || want.https);
+    const portSocks = await pick(had.has('socks5'), saved.socks, want.socks);
+    const portHttps = await pick(had.has('https'), saved.https, want.https);
+    const p = await sshInstallProxies(s, { ...want, httpPort: portHttp, socksPort: portSocks, httpsPort: portHttps });
     saveServerProxy(s.host, p);
+    repo.saveEndpointPorts(s.host, { http: portHttp, socks: portSocks, https: portHttps });
     const httpsReason = p.httpsError ? await httpsFailReason(s, p.httpsError) : null;
-    // Отмечаем протоколы как установленные.
-    const cur = new Set(s.protocols as string[]);
+    // Конфиг прокси пишется целиком: на сервере остаётся ровно то, что отмечено. Снятые типы
+    // убираем и из панели — иначе она обещала бы людям прокси, которого уже нет.
+    const cur = new Set((s.protocols as string[]).filter((x) => x !== 'http' && x !== 'https' && x !== 'socks5'));
     if (want.http) cur.add('http');
     if (want.https) cur.add('https');
     if (want.socks) cur.add('socks5');
@@ -3648,6 +3718,14 @@ router.put('/api/admin/settings', requireAdmin, (req, res) => {
   next.codeCooldownMin = clamp(next.codeCooldownMin, cur.codeCooldownMin ?? 15);
   next.inactiveDisableDays = clamp(next.inactiveDisableDays, cur.inactiveDisableDays ?? 0);
   next.codeLoginDays = clamp(next.codeLoginDays, cur.codeLoginDays ?? 15);
+  next.inactiveDeleteDays = clamp(next.inactiveDeleteDays, cur.inactiveDeleteDays ?? INACTIVE_DELETE_DAYS_DEFAULT);
+  // Короткий срок — почти наверняка опечатка, а цена ей — удалённые люди.
+  if (next.inactiveDeleteDays > 0 && next.inactiveDeleteDays < 30)
+    return res.status(400).json(err('validation', 'Автоудаление людей: не меньше 30 дней (0 — не удалять).'));
+  next.contactUrl = String(next.contactUrl ?? '').trim().slice(0, 300);
+  if (next.contactUrl && !parseContact(next.contactUrl))
+    return res.status(400).json(err('validation', 'Контакт администратора: укажите ссылку, @ник в Telegram или адрес почты.'));
+  next.botFeedback = next.botFeedback === true;
   if (next.whitelistDomains != null && !Array.isArray(next.whitelistDomains)) next.whitelistDomains = cur.whitelistDomains;
   if (typeof next.brandName === 'string') next.brandName = next.brandName.slice(0, 64).trim();
   if (typeof next.updateHookUrl === 'string') next.updateHookUrl = next.updateHookUrl.trim().slice(0, 500);
@@ -3742,11 +3820,25 @@ router.get('/api/admin/health', requireAdmin, (req, res) => {
 
 // Ряд нагрузки одного сервера (графики CPU/ОЗУ/диск/сеть). Скорость сети считаем
 // здесь: в базе лежат накопительные счётчики интерфейсов, клиенту нужна скорость.
+/** Сжать ряд снимков до `max` корзин: ЦП и ОЗУ — средние, счётчики сети и диск — последние
+ *  в корзине (скорость считается по разнице счётчиков и от сжатия не искажается). */
+export function thinMetrics(rows: repo.ServerMetricSample[], max: number): repo.ServerMetricSample[] {
+  if (rows.length <= max) return rows;
+  const size = Math.ceil(rows.length / max);
+  const out: repo.ServerMetricSample[] = [];
+  for (let i = 0; i < rows.length; i += size) {
+    const part = rows.slice(i, i + size);
+    const avg = (f: (r: repo.ServerMetricSample) => number) => part.reduce((a, r) => a + f(r), 0) / part.length;
+    out.push({ ...part[part.length - 1]!, cpuPct: avg((r) => r.cpuPct), memUsed: Math.round(avg((r) => r.memUsed)) });
+  }
+  return out;
+}
 router.get('/api/admin/servers/:id/metrics', requireAdmin, (req, res) => {
   const s = repo.getServer(String(req.params.id ?? ''));
   if (!s) return res.status(404).json(err('not_found', 'Сервер не найден.'));
   const hours = Math.min(24 * 30, Math.max(1, Number(req.query.hours) || 24));
-  const rows = repo.getServerMetrics(s.id, hours * 3600000);
+  // Снимок раз в минуту: за месяц их ~43 тысячи — на график хватает полутора тысяч корзин.
+  const rows = thinMetrics(repo.getServerMetrics(s.id, hours * 3600000), 1500);
   const series = rows.map((r, i) => {
     const prev = i > 0 ? rows[i - 1]! : null;
     const dt = prev ? (new Date(r.at).getTime() - new Date(prev.at).getTime()) / 1000 : 0;

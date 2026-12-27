@@ -317,7 +317,7 @@ export interface ApiClient {
    *  переспросит сервер, если сама видит только локальный адрес (общая локалка). */
   myIp(serverId?: string): Promise<{ ip: string | null; source: 'request' | 'server' | null }>;
   getServerProxy(id: string): Promise<{ proxy: ServerProxyConfig | null; host: string }>;
-  provisionServer(id: string, components: string[], ports?: { portXray?: number; portAwg?: number }, opts?: { migrate?: boolean; sshGuard?: { bruteforce: boolean; allow: string[] } }): Promise<{ ok: boolean; running: boolean }>;
+  provisionServer(id: string, components: string[], ports?: { portXray?: number; portAwg?: number }, opts?: { migrate?: boolean; ssh?: { host: string; port: number; user: string; secret: string }; sshGuard?: { bruteforce: boolean; allow: string[] } }): Promise<{ ok: boolean; running: boolean }>;
   provisionStatus(id: string): Promise<{ state: 'idle' | 'running' | 'done' | 'error'; message: string; restored?: boolean }>;
   /** Самопроверка: что реально работает на сервере (Xray, AmneziaWG, прокси). */
   verifyInstall(id: string): Promise<import('@novpn/shared').InstallCheckResult>;

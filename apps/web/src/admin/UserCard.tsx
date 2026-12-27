@@ -370,6 +370,8 @@ function UserCardInner({ user }: { user: User }) {
           ? 'Профиль сохранён. Серверы перестраивают исключение в фоне (около минуты)'
           : 'Профиль сохранён',
       );
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Не удалось сохранить профиль');
     } finally {
       setSavingProfile(false);
     }

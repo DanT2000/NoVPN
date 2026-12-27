@@ -69,6 +69,8 @@ interface AppContextValue {
   publicUser: PublicUserView | null;
   /** Сообщение, если вход по личной ссылке не удался. */
   linkNotice: string | null;
+  /** Куда писать, если вход по ссылке закрыт (срок, трафик, отключён). */
+  linkContact: { url: string; label: string } | null;
   adminAuthed: boolean;
   /** Пароль админа ещё дефолтный — панель просит сменить. */
   mustChangePassword: boolean;
@@ -219,6 +221,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [publicUser, setPublicUser] = useState<PublicUserView | null>(null);
   /** Ссылка не сработала (протухла/отозвана) — показываем это на входе. */
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
+  const [linkContact, setLinkContact] = useState<{ url: string; label: string } | null>(null);
   const [adminAuthed, setAdminAuthed] = useState(false);
   // Пароль администратора всё ещё стандартный («admin») — показываем предупреждение.
   const [mustChangePassword, setMustChangePassword] = useState(false);
@@ -279,7 +282,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (m) {
           try {
             const res = await api.tokenLogin(m[1]!);
-            if ('error' in res) linkError = res.error.message;
+            if ('error' in res) {
+              linkError = res.error.message;
+              setLinkContact(res.error.contact ?? null);
+            }
           } catch (e) {
             linkError = e instanceof Error ? e.message : 'Не удалось войти по ссылке.';
           }
@@ -496,6 +502,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (id: string, patch: UpdateUserPatch) => {
       const u = await api.updateUser(id, patch);
       upsertUser(u);
+      // Сузили список серверов — панель отозвала там устройства: перечитываем, иначе они
+      // показывались бы активными до перезагрузки страницы.
+      if (patch.allowedServers) void api.getInitialData().then(setData).catch(() => {});
       return u;
     },
     [upsertUser],
@@ -633,7 +642,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<AppContextValue>(
     () => ({
-      loading, loadError, data, publicData, publicUser, linkNotice, adminAuthed, mustChangePassword, nav, isMobile,
+      loading, loadError, data, publicData, publicUser, linkNotice, linkContact, adminAuthed, mustChangePassword, nav, isMobile,
       reload, reloadPublic, showToast, showConfirm, goPublic, goAdmin,
       setPublicUser, logoutPublic,
       issueDevice, reissueDevice, revokeDevice, deleteDevice, renameDevice, cleanupDevices,
@@ -643,7 +652,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       saveTelegram, saveApps, saveSettings,
     }),
     [
-      loading, loadError, data, publicData, publicUser, linkNotice, adminAuthed, mustChangePassword, nav, isMobile,
+      loading, loadError, data, publicData, publicUser, linkNotice, linkContact, adminAuthed, mustChangePassword, nav, isMobile,
       reload, reloadPublic, showToast, showConfirm, goPublic, goAdmin, setPublicUser, logoutPublic,
       issueDevice, reissueDevice, revokeDevice, deleteDevice, renameDevice, cleanupDevices, adminLogin, adminLogout,
       createUser, updateUser, extendUser, setUserActive, reissueCode, setCode, reissueLink, rotateUserSubscription, setCodeLogin, deleteUser,

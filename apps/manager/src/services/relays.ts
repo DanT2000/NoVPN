@@ -4,7 +4,7 @@
 import type { RelayItem, Server, ServerRelay } from '@novpn/shared';
 import { parseEntryLine, relayKind } from '@novpn/shared';
 import * as repo from '../repo.js';
-import { sshCheckRelay, sshHasSshAccess, REALITY_SNI, type RelaySpec } from './sshServer.js';
+import { sshApplyRelays, sshCheckRelay, sshHasSshAccess, REALITY_SNI, type RelaySpec } from './sshServer.js';
 import { notifyAdmin } from './telegram.js';
 import { fetchSubItems, probeItems, probeLink, probeProxy } from './entries.js';
 
@@ -13,6 +13,25 @@ export function relaySpecsOf(viaId: string): RelaySpec[] {
   return repo
     .relaysOnVia(viaId)
     .map(({ exit, relay }) => ({ port: relay.port, exitHost: exit.host, exitPort: exit.ports?.xray ?? repo.DEFAULT_PORTS.xray }));
+}
+
+/** Переприменить перенаправления после переустановки, переноса или смены адреса/порта сервера.
+ *  Раньше проброс ставился только при добавлении входа: сервер-вход переустановили — на нём нет
+ *  контейнера; у выхода сменили порт — вход шлёт на старый. Применять без перемен дёшево:
+ *  скрипт выходит сразу и живых соединений не рвёт. */
+export async function reapplyRelaysFor(server: Pick<Server, 'id' | 'relays'>): Promise<void> {
+  const vias = new Set<string>();
+  if (repo.relaysOnVia(server.id).length) vias.add(server.id);
+  for (const r of server.relays ?? []) if (relayKind(r) === 'server') vias.add(r.viaServerId);
+  for (const id of vias) {
+    const via = repo.getServer(id);
+    if (!via || via.detached || !(await sshHasSshAccess(id))) continue;
+    try {
+      await sshApplyRelays(via, () => relaySpecsOf(id));
+    } catch (e) {
+      repo.addJobError(via.name, `Входы через этот сервер не обновлены: ${e instanceof Error ? e.message : 'ошибка'}`);
+    }
+  }
 }
 
 /** Маска Reality выхода: из выданной ссылки (так точнее всего), иначе из настроек. */
@@ -89,6 +108,9 @@ export async function checkRelayAndSave(
   };
   let res = await once();
   if (opts.settle && 'ok' in res && !res.ok && (via || kind !== 'server')) {
+    // Проброс мог пропасть вместе с контейнером (переустановка сервера-входа, чистка Docker) —
+    // ставим его заново до повтора. Если он на месте, скрипт ничего не трогает.
+    if (via) await sshApplyRelays(via, () => relaySpecsOf(via.id)).catch(() => {});
     await new Promise((r) => setTimeout(r, opts.settleMs ?? RELAY_SETTLE_MS));
     const again = await once();
     // Повтор прошёл — сбой был случайным. Повтор не состоялся — первая поломка не подтверждена.

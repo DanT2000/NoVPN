@@ -228,6 +228,9 @@ function RoutingCard({
       await onChanged();
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Не удалось сохранить источник.');
+      // Не сохранилось — возвращаем переключатели к тому, что на самом деле в панели.
+      setMode(meta.mode);
+      setAutoSync(meta.autoSync);
     }
   };
 

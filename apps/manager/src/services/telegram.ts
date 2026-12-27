@@ -7,6 +7,7 @@ import * as repo from '../repo.js';
 import { decryptSecret } from '../lib/crypto.js';
 import { getServerProxy } from './keyvault.js';
 import { issueForUser, revokeDeviceOnServer } from './issue.js';
+import { accessStop, botFeedbackOn, parseContact, parseFeedbackPayload, stopMessage } from './access.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -534,7 +535,123 @@ export function linkHelp(lead: string, base: string, brand: string): { text: str
 
 async function sendLinkHelp(chatId: number, lead: string): Promise<void> {
   const h = linkHelp(lead, repo.publicBaseUrl(), repo.brandName());
-  await send(chatId, h.text, h.kb.length ? { kb: h.kb } : {});
+  const kb = [...h.kb, ...adminContactKb()];
+  await send(chatId, h.text, kb.length ? { kb } : {});
+}
+
+/** Кнопка «написать администратору»: через бота, если админ разрешил, иначе — контакт из
+ *  настроек. Ни того, ни другого — без кнопки. */
+function adminContactKb(): Kb {
+  if (botFeedbackOn()) return [[{ text: '✍️ Написать администратору', callback_data: 'fb' }]];
+  const c = parseContact(repo.getSettings().contactUrl);
+  // Telegram не принимает mailto: в кнопках — почту показываем текстом (stopMessage).
+  return c && /^https?:/i.test(c.url) ? [[{ text: `✍️ ${c.label}`, url: c.url }]] : [];
+}
+
+// ── Обратная связь: человек пишет боту, админ получает и отвечает через «Ответить» ──
+// Включается галочкой в настройках (botFeedback). Работает и для тех, у кого доступ закрыт:
+// им она нужнее всех.
+const FB_STATE_MS = 15 * 60_000;
+const FB_MAX_PER_HOUR = 10;
+const feedbackState = new Map<number, { userId: string | null; at: number }>();
+const feedbackSent = new Map<number, number[]>();
+
+function feedbackActive(chatId: number): { userId: string | null; at: number } | null {
+  const st = feedbackState.get(chatId);
+  if (!st) return null;
+  if (Date.now() - st.at > FB_STATE_MS) {
+    feedbackState.delete(chatId);
+    return null;
+  }
+  return st;
+}
+
+/** Не больше FB_MAX_PER_HOUR сообщений в час с одного чата — админу не должен идти поток. */
+export function feedbackAllowed(chatId: number, now = Date.now()): boolean {
+  if (feedbackSent.size > 500) for (const [k, v] of feedbackSent) if (!v.some((t) => now - t < 3600_000)) feedbackSent.delete(k);
+  const recent = (feedbackSent.get(chatId) ?? []).filter((t) => now - t < 3600_000);
+  if (recent.length >= FB_MAX_PER_HOUR) {
+    feedbackSent.set(chatId, recent);
+    return false;
+  }
+  feedbackSent.set(chatId, [...recent, now]);
+  return true;
+}
+
+async function startFeedback(chatId: number, userId: string | null): Promise<void> {
+  if (!botFeedbackOn()) {
+    await send(chatId, 'Сейчас написать администратору через бота нельзя. Свяжитесь с ним так, как обычно.', { kb: adminContactKb() });
+    return;
+  }
+  if (feedbackState.size > 500) for (const k of [...feedbackState.keys()]) feedbackActive(k);
+  feedbackState.set(chatId, { userId, at: Date.now() });
+  await send(chatId, '✍️ Напишите сообщение — передам администратору. Можно приложить картинку или файл.\n\nПередумали — /cancel');
+}
+
+/** Кто пишет и что у него с доступом — чтобы админу не искать человека в панели. */
+export function feedbackHeader(user: Parameters<typeof accessStop>[0] & { name: string } | null, from: Record<string, any>): string {
+  const nick = from?.username ? `@${from.username}` : [from?.first_name, from?.last_name].filter(Boolean).join(' ') || 'без имени';
+  if (!user) return `✉️ Сообщение от ${nick} — в панели не найден`;
+  const stop = accessStop(user);
+  return `✉️ Сообщение от «${user.name}» (${nick})${stop ? `\n${stop.title}` : ''}`;
+}
+
+async function forwardFeedback(chatId: number, msg: Record<string, any>, st: { userId: string | null }): Promise<void> {
+  const admin = Number(String(repo.getSettings().adminTelegramChatId ?? '').trim());
+  if (!admin || !botFeedbackOn()) {
+    feedbackState.delete(chatId);
+    await send(chatId, 'Сейчас написать администратору через бота нельзя.');
+    return;
+  }
+  if (!feedbackAllowed(chatId)) {
+    await send(chatId, 'Слишком много сообщений подряд. Подождите немного — администратор уже получил предыдущие.');
+    return;
+  }
+  const user = st.userId ? repo.getUser(st.userId) : findUser(chatId, handleOf(msg.from ?? {}, chatId));
+  const head = feedbackHeader(user, msg.from ?? {});
+  const tail = '\n\n↩️ Чтобы ответить, нажмите на это сообщение → «Ответить».';
+  const remember = (id: unknown) => {
+    if (typeof id === 'number') repo.saveFeedbackMessage({ adminChatId: admin, adminMsgId: id, chatId, userId: user?.id ?? null });
+  };
+  try {
+    const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+    if (text) {
+      const r = await tgApi<{ message_id?: number }>('sendMessage', { chat_id: admin, text: `${head}\n\n${text.slice(0, 3500)}${tail}`, disable_web_page_preview: true });
+      remember(r?.message_id);
+    } else {
+      const h = await tgApi<{ message_id?: number }>('sendMessage', { chat_id: admin, text: `${head}${tail}` });
+      remember(h?.message_id);
+      const c = await tgApi<{ message_id?: number }>('copyMessage', { chat_id: admin, from_chat_id: chatId, message_id: msg.message_id });
+      remember(c?.message_id);
+    }
+  } catch {
+    await send(chatId, 'Не получилось передать сообщение. Попробуйте ещё раз через несколько минут.');
+    return;
+  }
+  feedbackState.set(chatId, { userId: st.userId, at: Date.now() });
+  await send(chatId, '✅ Передал администратору. Ответ придёт сюда же.\n\nМожно дописать ещё, а можно вернуться в /menu.');
+}
+
+/** Админ нажал «Ответить» на сообщении человека. true — это был ответ, и он обработан. */
+async function answerFeedback(chatId: number, msg: Record<string, any>): Promise<boolean> {
+  const to = msg.reply_to_message?.message_id;
+  if (typeof to !== 'number') return false;
+  const target = repo.getFeedbackMessage(chatId, to);
+  if (!target) return false;
+  try {
+    const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+    if (text) await tgApi('sendMessage', { chat_id: target.chatId, text: `💬 Ответ администратора:\n\n${text.slice(0, 3900)}` });
+    else {
+      await tgApi('sendMessage', { chat_id: target.chatId, text: '💬 Ответ администратора:' });
+      await tgApi('copyMessage', { chat_id: target.chatId, from_chat_id: chatId, message_id: msg.message_id });
+    }
+    // Человек, скорее всего, ответит сразу — не заставляем снова жать кнопку.
+    if (botFeedbackOn()) feedbackState.set(target.chatId, { userId: target.userId, at: Date.now() });
+    await send(chatId, '✅ Отправлено.');
+  } catch (e) {
+    await send(chatId, e instanceof TgApiError && e.code === 403 ? 'Не доставлено: человек остановил бота.' : 'Не доставлено: Telegram не ответил. Попробуйте ещё раз.');
+  }
+  return true;
 }
 
 /** Клавиатура под сообщением с конфигом: «Открыть на сайте» (URL) + приложения + меню. */
@@ -573,6 +690,7 @@ function mainMenu(user: { name: string; deviceLimit: number | null; id: string }
   ];
   const siteLink = siteUrlForUser(user);
   if (siteLink) kb.push([{ text: '🌐 Открыть на сайте', url: siteLink }]);
+  kb.push(...adminContactKb());
   return { text, kb };
 }
 
@@ -652,7 +770,7 @@ async function runBroadcast(chatId: number, silent: boolean): Promise<void> {
   }
 }
 
-async function handleUpdate(u: Record<string, any>): Promise<void> {
+export async function handleUpdate(u: Record<string, any>): Promise<void> {
   if (u.callback_query) return handleCallback(u.callback_query);
   const msg = u.message ?? u.edited_message;
   if (!msg) return;
@@ -660,10 +778,19 @@ async function handleUpdate(u: Record<string, any>): Promise<void> {
   // участник получал бы конфиги и список устройств чужого пользователя.
   if (msg.chat?.type && msg.chat.type !== 'private') return;
   const chatId = msg.chat.id as number;
+  if (u.message && isAdminChat(chatId) && (await answerFeedback(chatId, msg))) return;
   // Админ в режиме составления рассылки — ЛЮБОЕ сообщение (в т.ч. фото без текста)
   // считаем контентом рассылки.
   if (isAdminChat(chatId) && broadcastState.get(chatId)?.stage === 'compose') {
     return captureBroadcast(chatId, msg);
+  }
+  // Человек пишет администратору: всё, что не команда, уходит ему (правку сообщения не шлём —
+  // пришёл бы дубль). Команда заканчивает разговор.
+  const fb = feedbackActive(chatId);
+  if (fb && u.message) {
+    if (typeof msg.text !== 'string' || !/^\//.test(msg.text.trim())) return forwardFeedback(chatId, msg, fb);
+    feedbackState.delete(chatId);
+    if (/^\/cancel(@\w+)?$/i.test(msg.text.trim())) return send(chatId, 'Хорошо, ничего не отправляю.');
   }
   if (typeof msg.text !== 'string') return;
   const text = (msg.text as string).trim();
@@ -701,6 +828,9 @@ async function handleUpdate(u: Record<string, any>): Promise<void> {
   let payload = '';
   if (cmd?.name === 'start') {
     payload = cmd.payload;
+    // Кнопка «Написать администратору» из приложения или со страницы подписки.
+    const fbStart = parseFeedbackPayload(payload);
+    if (fbStart) return startFeedback(chatId, fbStart.userId ?? findUser(chatId, handle)?.id ?? null);
     if (!payload) {
       const linked = findUser(chatId, handle);
       if (linked) return showMenu(chatId, linked);
@@ -769,11 +899,14 @@ async function handleCallback(cb: Record<string, any>): Promise<void> {
   }
   const handle = handleOf(cb.from ?? {}, chatId);
   const user = findUser(chatId, handle);
+  // Написать администратору может и тот, кого бот не знает.
+  if (data === 'fb') return startFeedback(chatId, user?.id ?? null);
   if (!user) {
     await sendLinkHelp(chatId, 'Сначала привяжите Telegram — так я узнаю, чей это аккаунт.');
     return;
   }
   repo.setTelegramChatId(user.id, chatId); // бэкофилл chat_id для рассылки
+  repo.noteUserRequest(user.id);
   const msgId = typeof cb.message?.message_id === 'number' ? (cb.message.message_id as number) : undefined;
   if (data === 'menu') return showMenu(chatId, user, msgId);
   if (data === 'getcfg') return startGetConfig(chatId, user, msgId);
@@ -820,8 +953,8 @@ async function deleteDevice(chatId: number, user: ReturnType<typeof findUser> & 
 }
 
 async function startGetConfig(chatId: number, user: ReturnType<typeof findUser> & object, msgId?: number): Promise<void> {
-  if (!user.isActive) return void send(chatId, 'Доступ отключён администратором.');
-  if (user.expiresAt && new Date(user.expiresAt) < new Date()) return void send(chatId, 'Срок действия доступа истёк.');
+  const stop = accessStop(user);
+  if (stop) return void send(chatId, `${stop.title}\n\n${stopMessage(stop, parseContact(repo.getSettings().contactUrl))}`, { kb: adminContactKb() });
   // Лимит устройств НЕ проверяем здесь: переиспользование существующего Xray-конфига
   // (подписка одна на все устройства) лимитом не считается, а раньше эта пред-проверка
   // ложно блокировала выдачу «своего же» конфига пользователю на лимите. Единый

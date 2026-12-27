@@ -24,6 +24,8 @@ function fmtDateTime(iso: string | null): string {
 // Статистику ВНЕШНЕЙ подписки провайдеры отдают в ГиБ (по 1024), не в ГБ по 1000:
 // у BuzzVPN total=193273528320 — это ровно 180 ГиБ, а не 193. Поэтому делим на 1024³.
 const bytes = (n: number | null | undefined) => (n == null ? '—' : gb(n / 1024 ** 3));
+// Свой расход считаем в ГБ по 1000 — в них же задан наш лимит (сервер сверяет с ним байты/1e9).
+const ownBytes = (n: number | null | undefined) => (n == null ? '—' : gb(n / 1e9));
 
 // В подписке-ссылке зашит секрет — по умолчанию показываем только хост.
 function hostOf(url: string): string {
@@ -282,7 +284,7 @@ function SubCard({
           {' · '}срок {providerExpire(s.provider.expire)}
         </span>
         <span className="muted">Наш расход</span>
-        <span className="mono">{bytes(s.internalBytes)}</span>
+        <span className="mono">{ownBytes(s.internalBytes)}</span>
         <span className="muted">Обновлено</span>
         <span>{fmtDateTime(s.lastFetchedAt)}</span>
       </div>
@@ -351,7 +353,7 @@ function ServersView({ data }: { data: BackupServersResult | null }) {
               .map((u) => (
                 <div key={u.userId} className="divide-row">
                   <span style={{ fontWeight: 600 }}>{u.name}</span>
-                  <span className="mono small">{bytes(u.bytes)}</span>
+                  <span className="mono small">{ownBytes(u.bytes)}</span>
                 </div>
               ))}
           </div>
@@ -377,7 +379,7 @@ function PersonalCard({ sub: s }: { sub: BackupSubscription }) {
         <span className="muted">У провайдера</span>
         <span>{used == null ? '—' : `${bytes(used)} использовано`} · срок {providerExpire(s.provider.expire)}</span>
         <span className="muted">Наш расход</span>
-        <span className="mono">{bytes(s.internalBytes)}</span>
+        <span className="mono">{ownBytes(s.internalBytes)}</span>
       </div>
       {s.lastError ? <div className="small" style={{ color: 'var(--red-fg)' }}>Ошибка: {s.lastError}</div> : null}
     </div>

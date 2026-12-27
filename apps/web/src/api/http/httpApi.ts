@@ -195,8 +195,8 @@ export const httpApi: ApiClient = {
   myIp: (serverId?: string) =>
     req<{ ip: string | null; source: 'request' | 'server' | null }>('GET', `/api/admin/my-ip${serverId ? `?server=${encodeURIComponent(serverId)}` : ''}`),
   getServerProxy: (id: string) => req<{ proxy: ServerProxyConfig | null; host: string }>('GET', `/api/admin/servers/${id}/proxy`),
-  provisionServer: (id: string, components: string[], ports?: { portXray?: number; portAwg?: number }, opts?: { migrate?: boolean; sshGuard?: { bruteforce: boolean; allow: string[] } }) =>
-    req<{ ok: boolean; running: boolean }>('POST', `/api/admin/servers/${id}/provision`, { components, ...ports, ...(opts?.migrate ? { migrate: true } : {}), ...(opts?.sshGuard ? { sshGuard: opts.sshGuard } : {}) }),
+  provisionServer: (id: string, components: string[], ports?: { portXray?: number; portAwg?: number }, opts?: { migrate?: boolean; ssh?: { host: string; port: number; user: string; secret: string }; sshGuard?: { bruteforce: boolean; allow: string[] } }) =>
+    req<{ ok: boolean; running: boolean }>('POST', `/api/admin/servers/${id}/provision`, { components, ...ports, ...(opts?.migrate ? { migrate: true } : {}), ...(opts?.ssh ? { ssh: opts.ssh } : {}), ...(opts?.sshGuard ? { sshGuard: opts.sshGuard } : {}) }),
   provisionStatus: (id: string) =>
     req<{ state: 'idle' | 'running' | 'done' | 'error'; message: string; restored?: boolean }>('GET', `/api/admin/servers/${id}/provision-status`),
   verifyInstall: (id: string) => req<import('@novpn/shared').InstallCheckResult>('POST', `/api/admin/servers/${id}/verify-install`),

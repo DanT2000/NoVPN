@@ -4,7 +4,7 @@ import type { IssueDeviceResult, ProxyAccount, Server, User } from '@novpn/share
 import crypto from 'node:crypto';
 import * as repo from '../repo.js';
 import { encryptSecret } from '../lib/crypto.js';
-import { sshHasSshAccess, sshCreateXray, sshCreateAwg, sshAddProxyUser, sshRevokeXray, sshRevokeAwg, sshRevokeProxyUser, sshApplyRuGuard, ruGuardEligible, formatRuGuard } from './sshServer.js';
+import { sshHasSshAccess, sshCreateXray, sshCreateAwg, sshAddProxyUser, sshRevokeXray, sshRevokeAwg, sshRevokeMany, sshRevokeProxyUser, sshApplyRuGuard, ruGuardEligible, formatRuGuard } from './sshServer.js';
 import { vpnLinkFromConf } from './amneziaLink.js';
 import { getServerKeys } from './keyvault.js';
 
@@ -21,7 +21,7 @@ export async function createXrayCfg(server: Server, name: string) {
 }
 export async function createAwgCfg(server: Server, name: string) {
   if (!(await sshHasSshAccess(server.id))) throw new Error(NO_SSH);
-  return sshCreateAwg(server, name, repo.getEndpointPorts(server.host).awg);
+  return sshCreateAwg(server, name, repo.getEndpointPorts(server.host).awg, repo.listServerClientIps(server.id));
 }
 
 /** Новое устройство человека с «Полным доступом (без защиты)» сразу попадает в
@@ -212,6 +212,30 @@ export async function revokeDeviceOnServer(deviceId: string): Promise<boolean> {
   }
 }
 
+/** Отозвать конфиги, сгруппировав по серверам: один заход на сервер, сколько бы ключей ни
+ *  снималось. Возвращает id с подтверждённым отзывом; остальные вызывающий повторит. */
+export async function revokeOnServers(
+  items: Array<{ id: string; serverId: string; protocol: string; uuid?: string | null; publicKey?: string | null }>,
+): Promise<Set<string>> {
+  const confirmed = new Set<string>();
+  const byServer = new Map<string, typeof items>();
+  for (const it of items) byServer.set(it.serverId, [...(byServer.get(it.serverId) ?? []), it]);
+  for (const [serverId, group] of byServer) {
+    const server = repo.getServer(serverId);
+    if (!server) {
+      for (const it of group) confirmed.add(it.id); // сервер не управляется панелью — отзывать негде
+      continue;
+    }
+    if (!(await sshHasSshAccess(server.id))) continue; // временно нет доступа
+    try {
+      for (const id of await sshRevokeMany(server, group)) confirmed.add(id);
+    } catch {
+      /* сервер недоступен — НЕ подтверждаем: повторим позже */
+    }
+  }
+  return confirmed;
+}
+
 /** Отозвать ВСЕ активные конфиги/прокси пользователя на серверах — при отключении,
  *  удалении или истечении доступа. Иначе уже импортированный конфиг продолжал бы
  *  работать на VPN-сервере бессрочно. Возвращает id устройств, чей серверный отзыв
@@ -219,21 +243,14 @@ export async function revokeDeviceOnServer(deviceId: string): Promise<boolean> {
  *  список — «отзыв ожидает» (сервер был недоступен): вызывающий пометит их
  *  revoke_pending, и sync повторит отзыв, чтобы утёкший конфиг не жил вечно. */
 export async function revokeUserAccessOnServers(userId: string): Promise<{ confirmed: string[] }> {
-  const confirmed: string[] = [];
-  for (const d of repo.listDevicesOfUser(userId)) {
-    if (!d.isActive) continue;
-    const row = repo.getDeviceRow(d.id);
-    const server = repo.getServer(d.serverId);
-    if (!server) { confirmed.push(d.id); continue; } // сервер не управляется панелью — отзывать негде
-    if (!(await sshHasSshAccess(server.id))) continue; // временно нет доступа — оставим pending
-    try {
-      if (row?.protocol === 'xray' && row.uuid) await sshRevokeXray(server, row.uuid);
-      else if (row?.protocol === 'amneziawg' && row.public_key) await sshRevokeAwg(server, row.public_key);
-      confirmed.push(d.id); // отозвали или отзывать было нечего
-    } catch {
-      /* сервер недоступен — НЕ подтверждаем: sync повторит отзыв */
-    }
-  }
+  const items = repo
+    .listDevicesOfUser(userId)
+    .filter((d) => d.isActive)
+    .map((d) => {
+      const row = repo.getDeviceRow(d.id);
+      return { id: d.id, serverId: d.serverId, protocol: d.protocol, uuid: row?.uuid ?? null, publicKey: row?.public_key ?? null };
+    });
+  const confirmed = [...(await revokeOnServers(items))];
   for (const acc of repo.listProxyAccountRowsOfUser(userId)) {
     const server = repo.getServer(acc.server_id);
     if (!server || !(await sshHasSshAccess(server.id))) continue;
@@ -244,6 +261,15 @@ export async function revokeUserAccessOnServers(userId: string): Promise<{ confi
     }
   }
   return { confirmed };
+}
+
+/** Удалить человека: сначала снять доступ на серверах, затем закрыть запись. Один путь для
+ *  кнопки «Удалить» и автоочистки. Неподтверждённые отзывы остаются pending — sync
+ *  повторит их, прежде чем запись устройства исчезнет. */
+export async function deleteUserEverywhere(userId: string): Promise<void> {
+  const confirmed = repo.getUser(userId) ? (await revokeUserAccessOnServers(userId)).confirmed : [];
+  repo.softDeleteUser(userId); // база: is_active=0, revoke_pending=1 (revoked_at пуст)
+  for (const id of confirmed) repo.markDeviceRevokeConfirmed(id, true);
 }
 
 const rand = (n: number) => crypto.randomBytes(n).toString('base64url').replace(/[^A-Za-z0-9]/g, '').slice(0, n);

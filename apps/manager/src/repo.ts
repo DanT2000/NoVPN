@@ -89,6 +89,89 @@ export function getUserBySubToken(token: string): User | null {
   const r = db.prepare('SELECT * FROM users WHERE sub_token = ? AND deleted_at IS NULL').get(token) as any;
   return r ? rowToUser(r) : null;
 }
+// Отметка «человек обращался»: любое обращение к подписке, кабинету или боту, в том числе
+// когда доступ закрыт. Пишем не чаще раза в час на человека.
+const REQUEST_NOTE_MS = 3600_000;
+const requestNotedAt = new Map<string, number>();
+function dueToNote(key: string): boolean {
+  const now = Date.now();
+  if (now - (requestNotedAt.get(key) ?? 0) < REQUEST_NOTE_MS) return false;
+  if (requestNotedAt.size > 5000) requestNotedAt.clear(); // чужие токены в памяти не копим
+  requestNotedAt.set(key, now);
+  return true;
+}
+export function noteSubRequest(token: string): void {
+  if (!token || token.length > 100 || !dueToNote(`t:${token}`)) return;
+  try {
+    db.prepare('UPDATE users SET last_request_at = ? WHERE sub_token = ? AND deleted_at IS NULL').run(nowIso(), token);
+  } catch {
+    /* отметка не важнее самой подписки */
+  }
+}
+export function noteUserRequest(userId: string): void {
+  if (!dueToNote(`u:${userId}`)) return;
+  try {
+    db.prepare('UPDATE users SET last_request_at = ? WHERE id = ? AND deleted_at IS NULL').run(nowIso(), userId);
+  } catch {
+    /* не критично */
+  }
+}
+
+/** За сколько дней до автоудаления предупредить администратора. */
+export const INACTIVE_WARN_DAYS = 7;
+export interface InactiveUser { id: string; name: string; idleDays: number }
+
+/** Кого пора предупредить и кого — удалить: ни подключений, ни обращений дольше `days` дней.
+ *  Правка карточки админом (updated_at) тоже считается жизнью. Удаляем только тех, о ком
+ *  предупредили не меньше INACTIVE_WARN_DAYS назад; ожил — отметка снимается. */
+export function inactiveUsersDue(days: number, now = Date.now()): { warn: InactiveUser[]; remove: InactiveUser[] } {
+  if (!Number.isFinite(days) || days <= 0) return { warn: [], remove: [] };
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.name, u.inactive_warned_at AS warnedAt,
+              MAX(COALESCE(julianday(u.last_request_at),0), COALESCE(julianday(u.last_activity_at),0),
+                  COALESCE(julianday(u.created_at),0), COALESCE(julianday(u.updated_at),0),
+                  COALESCE((SELECT MAX(julianday(c.last_seen)) FROM sub_clients c WHERE c.user_id = u.id),0),
+                  COALESCE((SELECT MAX(julianday(d.last_seen_at)) FROM devices d WHERE d.user_id = u.id),0)) AS active
+         FROM users u WHERE u.deleted_at IS NULL`,
+    )
+    .all() as Array<{ id: string; name: string; warnedAt: string | null; active: number }>;
+  const nowJd = now / 86400000 + 2440587.5;
+  const warnFrom = Math.max(1, days - INACTIVE_WARN_DAYS);
+  const warn: InactiveUser[] = [];
+  const remove: InactiveUser[] = [];
+  for (const r of rows) {
+    const idle = nowJd - r.active;
+    const it = { id: r.id, name: r.name, idleDays: Math.floor(idle) };
+    if (idle < warnFrom) {
+      if (r.warnedAt) db.prepare('UPDATE users SET inactive_warned_at = NULL WHERE id = ?').run(r.id);
+      continue;
+    }
+    if (!r.warnedAt) warn.push(it);
+    else if (idle >= days && now - Date.parse(r.warnedAt) >= INACTIVE_WARN_DAYS * 86400000) remove.push(it);
+  }
+  return { warn, remove };
+}
+/** Отметить предупреждение. Не через updateUserFields: тот двигает updated_at, а он — «жизнь». */
+export function markInactiveWarned(id: string, at = nowIso()): void {
+  db.prepare('UPDATE users SET inactive_warned_at = ? WHERE id = ?').run(at, id);
+}
+
+// ── обратная связь через бота ──
+export function saveFeedbackMessage(m: { adminChatId: number; adminMsgId: number; chatId: number; userId: string | null }): void {
+  db.prepare('INSERT OR REPLACE INTO feedback_messages(admin_chat_id, admin_msg_id, chat_id, user_id, at) VALUES(?,?,?,?,?)').run(
+    m.adminChatId, m.adminMsgId, m.chatId, m.userId, nowIso(),
+  );
+  db.prepare('DELETE FROM feedback_messages WHERE at < ?').run(new Date(Date.now() - 90 * 86400000).toISOString());
+}
+export function getFeedbackMessage(adminChatId: number, adminMsgId: number): { chatId: number; userId: string | null } | null {
+  return (
+    (db
+      .prepare('SELECT chat_id AS chatId, user_id AS userId FROM feedback_messages WHERE admin_chat_id = ? AND admin_msg_id = ?')
+      .get(adminChatId, adminMsgId) as { chatId: number; userId: string | null } | undefined) ?? null
+  );
+}
+
 export function getSubToken(userId: string): string | null {
   const r = db.prepare('SELECT sub_token FROM users WHERE id = ?').get(userId) as { sub_token: string | null } | undefined;
   return r?.sub_token ?? null;
@@ -402,15 +485,23 @@ export function insertProxyAccountRow(d: { userId: string; serverId: string; log
 export function deactivateProxyAccount(id: string): void {
   db.prepare('UPDATE proxy_accounts SET is_active = 0 WHERE id = ?').run(id);
 }
-/** Активные прокси-аккаунты пользователей, исчерпавших квоту трафика — их логины
- *  надо погасить на сервере (иначе сохранённые creds работали бы сверх лимита). */
+/** Когда доступ приостановлен: исчерпан лимит трафика ЛИБО истёк срок. До 1.10.0 срок
+ *  проверялся только при выдаче подписки — уже настроенный VPN продолжал работать сколько
+ *  угодно. Ключи снимаются обратимо (quota_blocked): продлили срок — вернулись те же. */
+const SQL_STOPPED = `((u.traffic_limit_gb IS NOT NULL AND u.traffic_used_gb >= u.traffic_limit_gb)
+           OR (u.expires_at IS NOT NULL AND julianday(u.expires_at) < julianday('now')))`;
+const SQL_NOT_STOPPED = `(u.traffic_limit_gb IS NULL OR u.traffic_used_gb < u.traffic_limit_gb)
+          AND (u.expires_at IS NULL OR julianday(u.expires_at) IS NULL OR julianday(u.expires_at) >= julianday('now'))`;
+
+/** Активные прокси-аккаунты людей, чей доступ приостановлен (лимит или срок) — их логины
+ *  надо погасить на сервере (иначе сохранённые creds работали бы дальше). */
 export function listProxyAccountsOverQuota(): Array<{ id: string; login: string; serverId: string }> {
   return db
     .prepare(
       `SELECT p.id AS id, p.login AS login, p.server_id AS serverId
          FROM proxy_accounts p JOIN users u ON u.id = p.user_id
         WHERE p.is_active = 1 AND p.quota_blocked = 0 AND u.deleted_at IS NULL
-          AND u.traffic_limit_gb IS NOT NULL AND u.traffic_used_gb >= u.traffic_limit_gb`,
+          AND ${SQL_STOPPED}`,
     )
     .all() as Array<{ id: string; login: string; serverId: string }>;
 }
@@ -425,7 +516,7 @@ export function listProxyAccountsToRestore(): Array<{ id: string; login: string;
       `SELECT p.id AS id, p.login AS login, p.pass_enc AS passEnc, p.server_id AS serverId
          FROM proxy_accounts p JOIN users u ON u.id = p.user_id
         WHERE p.quota_blocked = 1 AND p.is_active = 1 AND u.deleted_at IS NULL AND u.is_active = 1
-          AND (u.traffic_limit_gb IS NULL OR u.traffic_used_gb < u.traffic_limit_gb)`,
+          AND ${SQL_NOT_STOPPED}`,
     )
     .all() as Array<{ id: string; login: string; passEnc: string; serverId: string }>;
   return rows.map((r) => ({ id: r.id, login: r.login, serverId: r.serverId, pass: decryptSecret(r.passEnc) }));
@@ -436,17 +527,28 @@ export function listProxyAccountsToRestore(): Array<{ id: string; login: string;
 /** Кому пора сказать, что трафик заканчивается: осталось меньше `share` от лимита,
  *  но лимит ещё не исчерпан. Предупредить надо ДО отключения — «внезапно перестало
  *  работать» человек воспринимает как поломку, а не как исчерпанный тариф. */
-export function listUsersLowOnTraffic(share = 0.1): Array<{ id: string; usedGb: number; limitGb: number }> {
+/** У кого срок закончится в ближайшие `days` дней (ещё не закончился). */
+export function listUsersExpiringSoon(days: number): Array<{ id: string; expiresAt: string }> {
   return db
     .prepare(
-      `SELECT id, traffic_used_gb AS usedGb, traffic_limit_gb AS limitGb
+      `SELECT id, expires_at AS expiresAt FROM users
+        WHERE deleted_at IS NULL AND is_active = 1 AND expires_at IS NOT NULL
+          AND julianday(expires_at) > julianday('now') AND julianday(expires_at) <= julianday('now') + ?`,
+    )
+    .all(days) as Array<{ id: string; expiresAt: string }>;
+}
+
+export function listUsersLowOnTraffic(share = 0.1): Array<{ id: string; usedGb: number; limitGb: number; monthly: number }> {
+  return db
+    .prepare(
+      `SELECT id, traffic_used_gb AS usedGb, traffic_limit_gb AS limitGb, reset_policy = 'monthly' AS monthly
          FROM users
         WHERE deleted_at IS NULL AND is_active = 1
           AND traffic_limit_gb IS NOT NULL AND traffic_limit_gb > 0
           AND traffic_used_gb < traffic_limit_gb
           AND traffic_used_gb >= traffic_limit_gb * (1 - ?)`,
     )
-    .all(share) as Array<{ id: string; usedGb: number; limitGb: number }>;
+    .all(share) as Array<{ id: string; usedGb: number; limitGb: number; monthly: number }>;
 }
 
 export function listDevicesToBlockForQuota(): Array<{ id: string; serverId: string; protocol: string; userId: string }> {
@@ -458,7 +560,7 @@ export function listDevicesToBlockForQuota(): Array<{ id: string; serverId: stri
          FROM devices d JOIN users u ON u.id = d.user_id
         WHERE d.is_active = 1 AND d.quota_blocked = 0 AND u.deleted_at IS NULL
           AND d.protocol IN ('xray','amneziawg')
-          AND u.traffic_limit_gb IS NOT NULL AND u.traffic_used_gb >= u.traffic_limit_gb`,
+          AND ${SQL_STOPPED}`,
     )
     .all() as Array<{ id: string; serverId: string; protocol: string; userId: string }>;
 }
@@ -473,13 +575,19 @@ export function listDevicesToRestoreFromQuota(): Array<{
               d.public_key AS awgPub, d.client_ip AS clientIp, d.preshared_key_enc AS pskEnc
          FROM devices d JOIN users u ON u.id = d.user_id
         WHERE d.quota_blocked = 1 AND d.is_active = 1 AND u.deleted_at IS NULL AND u.is_active = 1
-          AND (u.traffic_limit_gb IS NULL OR u.traffic_used_gb < u.traffic_limit_gb)`,
+          AND ${SQL_NOT_STOPPED}`,
     )
     .all() as Array<{ id: string; serverId: string; name: string; protocol: string; uuid: string | null; awgPub: string | null; clientIp: string | null; pskEnc: string | null }>;
   return rows.map((r) => ({
     id: r.id, serverId: r.serverId, name: r.name, protocol: r.protocol, uuid: r.uuid, awgPub: r.awgPub,
     clientIp: r.clientIp, psk: r.pskEnc ? decryptSecret(r.pskEnc) : null,
   }));
+}
+/** Адреса AmneziaWG, занятые на сервере по базе, — включая снятых за лимит, срок или паузу. */
+export function listServerClientIps(serverId: string): string[] {
+  return (
+    db.prepare("SELECT client_ip AS ip FROM devices WHERE server_id = ? AND client_ip IS NOT NULL AND client_ip != ''").all(serverId) as Array<{ ip: string }>
+  ).map((r) => r.ip);
 }
 export function setQuotaBlocked(id: string, blocked: boolean): void {
   db.prepare('UPDATE devices SET quota_blocked = ? WHERE id = ?').run(blocked ? 1 : 0, id);
@@ -711,8 +819,20 @@ export interface DisabledDevice {
 export function disableInactiveDevices(days: number): DisabledDevice[] {
   if (!days || days <= 0) return [];
   const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+  // Сервер был недоступен хоть часть этого срока — о неактивности ничего не знаем: люди не
+  // могли подключиться (или панель не видела). Ждём полного срока непрерывной связи.
+  const blind = new Set(
+    (
+      db
+        .prepare(
+          `SELECT s.id FROM servers s WHERE s.agent != 'online' OR s.detached = 1
+              OR EXISTS (SELECT 1 FROM server_status_events e WHERE e.server_id = s.id AND e.at > ?)`,
+        )
+        .all(cutoff) as Array<{ id: string }>
+    ).map((r) => r.id),
+  );
   // Только AmneziaWG: по нему у нас есть достоверная активность (handshake).
-  const rows = db
+  const all = db
     .prepare(
       // quota_blocked=0: у снятого по квоте пира НЕТ handshake по построению, поэтому
       // его «неактивность» — следствие enforcement, а не пользователя. Иначе запись
@@ -720,6 +840,7 @@ export function disableInactiveDevices(days: number): DisabledDevice[] {
       "SELECT id, user_id AS userId, name, server_id AS serverId, protocol, uuid, public_key AS publicKey FROM devices WHERE is_active = 1 AND quota_blocked = 0 AND protocol = 'amneziawg' AND last_seen_at IS NOT NULL AND last_seen_at < ?",
     )
     .all(cutoff) as DisabledDevice[];
+  const rows = all.filter((r) => !blind.has(r.serverId));
   for (const r of rows) {
     // Отзыв на сервере делает вызывающий (sync) и подтверждает его через
     // markDeviceRevokeConfirmed(…, true). Здесь — pending=1: доступ снят, автоочистка
@@ -864,6 +985,11 @@ export function deleteDevice(id: string): void {
     | { user_id: string | null; traffic_gb: number | null }
     | undefined;
   const tx = db.transaction(() => {
+    // Паспорт конфига — чтобы его расход остался в истории (графики, «кто израсходовал»).
+    db.prepare(
+      `INSERT OR REPLACE INTO deleted_devices(id, user_id, name, protocol, server_id, deleted_at)
+       SELECT id, user_id, name, protocol, server_id, ? FROM devices WHERE id = ?`,
+    ).run(nowIso(), id);
     if (d?.user_id && d.traffic_gb) {
       db.prepare('UPDATE users SET retired_traffic_gb = retired_traffic_gb + ? WHERE id = ?').run(d.traffic_gb, d.user_id);
     }
@@ -1252,6 +1378,10 @@ export function deleteServer(id: string): void {
       db.prepare('UPDATE users SET retired_traffic_gb = retired_traffic_gb + ? WHERE id = ?').run(r.traffic_gb, r.user_id);
       affected.add(r.user_id);
     }
+    db.prepare(
+      `INSERT OR REPLACE INTO deleted_devices(id, user_id, name, protocol, server_id, deleted_at)
+       SELECT id, user_id, name, protocol, server_id, ? FROM devices WHERE server_id = ?`,
+    ).run(nowIso(), id);
     db.prepare('DELETE FROM devices WHERE server_id = ?').run(id);
     // Вычищаем id удалённого сервера из allowed_servers ВСЕХ пользователей: иначе он
     // остаётся «фантомом» — в форме выдачи показывается сырым id (3 сервера при 2 реальных),
@@ -2073,7 +2203,15 @@ export function pruneTraffic(keepDays = TRAFFIC_KEEP_DAYS): void {
   db.prepare('DELETE FROM traffic_hourly WHERE hour < ?').run(hourKey(new Date(Date.now() - keepDays * 86400000)));
   // Приложения, не забиравшие подписку 90 дней, из учёта убираем.
   db.prepare('DELETE FROM sub_clients WHERE last_seen < ?').run(new Date(Date.now() - 90 * 86400000).toISOString());
+  // Подробностей по удалённому конфигу больше нет — паспорт не нужен.
+  db.prepare('DELETE FROM deleted_devices WHERE deleted_at < ?').run(new Date(Date.now() - (keepDays + 2) * 86400000).toISOString());
 }
+
+/** Конфиги для истории расхода: действующие и удалённые. */
+const SQL_HISTORY_DEVICES = `(SELECT id, user_id, name, protocol, server_id FROM devices
+          UNION ALL
+          SELECT x.id, x.user_id, x.name || ' (удалён)', x.protocol, x.server_id FROM deleted_devices x
+           WHERE NOT EXISTS (SELECT 1 FROM devices y WHERE y.id = x.id))`;
 
 export type TrafficBy = 'hour' | 'day';
 export interface TrafficPoint { key: string; bytes: number }
@@ -2089,7 +2227,7 @@ export function getTrafficSeries(fromHour: string, toHour: string, serverId: str
   return db
     .prepare(
       `SELECT ${key} AS key, COALESCE(SUM(t.bytes),0) AS bytes
-         FROM traffic_hourly t JOIN devices d ON d.id = t.device_id
+         FROM traffic_hourly t JOIN ${SQL_HISTORY_DEVICES} d ON d.id = t.device_id
         WHERE ${where} GROUP BY ${key} ORDER BY key ASC`,
     )
     .all(...args) as TrafficPoint[];
@@ -2106,7 +2244,7 @@ export function getTrafficWho(fromHour: string, toHour: string, serverId?: strin
               COALESCE(d.name,'') AS deviceName, COALESCE(d.protocol,'') AS protocol,
               COALESCE(s.name, d.server_id) AS serverName, COALESCE(SUM(t.bytes),0) AS bytes
          FROM traffic_hourly t
-         JOIN devices d ON d.id = t.device_id
+         JOIN ${SQL_HISTORY_DEVICES} d ON d.id = t.device_id
          LEFT JOIN users u ON u.id = d.user_id
          LEFT JOIN servers s ON s.id = d.server_id
         WHERE ${where}
@@ -2140,7 +2278,7 @@ export function getUsersTraffic30(): Record<string, number> {
   const rows = db
     .prepare(
       `SELECT d.user_id AS userId, COALESCE(SUM(t.bytes),0) AS bytes
-         FROM traffic_hourly t JOIN devices d ON d.id = t.device_id
+         FROM traffic_hourly t JOIN ${SQL_HISTORY_DEVICES} d ON d.id = t.device_id
         WHERE t.hour >= ? AND d.user_id IS NOT NULL GROUP BY d.user_id`,
     )
     .all(since) as Array<{ userId: string; bytes: number }>;
@@ -2362,7 +2500,7 @@ export interface ServerMetricSample {
   uptimeSec: number;
 }
 
-/** Снимок нагрузки сервера. Throttled (не чаще раза в 5 мин), старое (>30 дней) чистим. */
+/** Снимок нагрузки сервера. Throttled (не чаще minGapMin), старое (>30 дней) чистим. */
 export function recordServerMetrics(
   serverId: string,
   m: { cpuPct: number; memUsed: number; memTotal: number; diskUsed: number; diskTotal: number; netRx: number; netTx: number; uptimeSec: number },

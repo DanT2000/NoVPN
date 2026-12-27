@@ -547,6 +547,9 @@ export interface TelegramSettings {
   botUsername?: string | null;
 }
 
+/** Через сколько дней без подключений и попыток человек удаляется, если не настроено. */
+export const INACTIVE_DELETE_DAYS_DEFAULT = 365;
+
 export interface AppSettings {
   domain: string;
   defaultServerId: string | null;
@@ -557,6 +560,15 @@ export interface AppSettings {
   /** Автоотключение неактивных устройств: если устройство не выходило на связь
    *  дольше N дней — отключаем его. 0 = не отключать. */
   inactiveDisableDays: number;
+  /** Автоудаление людей: ни одного подключения и ни одной попытки (приложение не
+   *  обращалось к панели) дольше N дней. 0 = не удалять. Отсутствие поля = 365. */
+  inactiveDeleteDays?: number;
+  /** Куда писать, если доступ закрыт: ссылка, @ник в Telegram или почта. Пусто → человеку
+   *  говорим просто «Обратитесь к администратору», без кнопки. */
+  contactUrl?: string;
+  /** Разрешить людям писать администратору через бота (на adminTelegramChatId). По
+   *  умолчанию ВЫКЛ. Если contactUrl пуст, кнопка «Написать» ведёт в бота. */
+  botFeedback?: boolean;
   /** Через сколько дней автоматически отключать вход по коду у пользователя,
    *  которому его включили. 0 = не отключать. По умолчанию 15. */
   codeLoginDays: number;

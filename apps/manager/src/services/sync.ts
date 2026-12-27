@@ -4,12 +4,15 @@
 // Всё нужное за проход снимается ОДНИМ входом по SSH (sshCollect, 1.7.18).
 // Сервер может отдавать и то, и другое одновременно (Finland).
 
+import { accessStop, contactFor } from './access.js';
+import { cleanupInactiveUsers } from './cleanup.js';
 import tls from 'node:tls';
 import * as repo from '../repo.js';
 import { getSetting, setSetting } from '../db.js';
-import { sshHasSshAccess, sshCollect, sshPing, sshRevokeAwg, sshRevokeXray, sshRevokeProxyUser, sshAddProxyUser, sshResyncDevices, sshSetXraySni, REALITY_SNI } from './sshServer.js';
+import { sshHasSshAccess, sshCollect, sshPing, sshRevokeProxyUser, sshAddProxyUser, sshResyncDevices, sshSetXraySni, REALITY_SNI } from './sshServer.js';
 import type { CollectResult, ServerMetrics } from './sshServer.js';
 import { getServerKeys } from './keyvault.js';
+import { revokeOnServers } from './issue.js';
 import { notifyAdmin, notifyUser } from './telegram.js';
 import { recheckDueRelays } from './relays.js';
 
@@ -171,6 +174,7 @@ function clearSyncErr(serverId: string, op: string): void {
 // Нагрузку снимаем каждый проход (раз в минуту): реже — и пики сетевой скорости (нужны,
 // чтобы понять, хватает ли канала) размажутся до неузнаваемости. Точка в минуту = ~1.5 МБ
 // в месяц на сервер.
+const METRICS_GAP_MIN = 0.8; // чуть меньше прохода: дрожание таймера не должно съедать каждый второй снимок
 let lastAnomalyCheckAt = 0;
 // Счётчики Xray — раз в 5 минут. `xray api statsquery` запускает вторую копию Xray (~1–2,4 с
 // процессора на слабом тарифе): раз в минуту это ~40 % квоты сервера на 1/10 ядра (25.12.2026,
@@ -205,16 +209,22 @@ async function checkLoadAlerts(name: string, id: string, m: ServerMetrics): Prom
       minGapMs: day,
     });
   }
-  // CPU: только устойчивая нагрузка — три последних замера (≈15 минут) подряд ≥90%.
+  // CPU: только устойчивая нагрузка — все замеры за последние 15 минут ≥90%.
   if (m.cpuPct >= 90) {
-    const recent = repo.getServerMetrics(id, 20 * 60 * 1000);
-    if (recent.length >= 3 && recent.slice(-3).every((s) => s.cpuPct >= 90)) {
+    if (cpuHeldHigh(repo.getServerMetrics(id, 16 * 60 * 1000))) {
       await notifyAdmin(`Сервер «${name}»: процессор держится на ${m.cpuPct.toFixed(0)}% уже ~15 минут.`, {
         key: `load-cpu:${id}`,
         minGapMs: day,
       });
     }
   }
+}
+
+/** Процессор держится: замеры накрывают не меньше 13 минут, их хотя бы три, и все ≥ порога. */
+export function cpuHeldHigh(rows: Array<{ at: string; cpuPct: number }>, pct = 90): boolean {
+  if (rows.length < 3) return false;
+  const span = Date.parse(rows[rows.length - 1]!.at) - Date.parse(rows[0]!.at);
+  return span >= 13 * 60_000 && rows.every((r) => r.cpuPct >= pct);
 }
 
 export async function syncAllServers(): Promise<void> {
@@ -241,21 +251,11 @@ export async function syncAllServers(): Promise<void> {
     // чистится (revoke_pending=1), а «отключённый» конфиг мог бы жить на сервере. Здесь
     // добиваем отзыв, как только сервер снова доступен.
     try {
-      for (const d of repo.listRevokePendingDevices()) {
-        const server = repo.getServer(d.serverId);
-        // Намерение закодировано в pending: 1 → чистить (revoked_at), 2 → приостановка
-        // (подтверждаем отзыв, но запись храним до реактивации).
-        const forCleanup = d.pending === 1;
-        if (!server) { repo.markDeviceRevokeConfirmed(d.id, forCleanup); continue; } // сервера нет — отзывать негде
-        if (!(await sshHasSshAccess(server.id))) continue; // всё ещё недоступен — повторим позже
-        try {
-          if (d.protocol === 'amneziawg' && d.publicKey) await sshRevokeAwg(server, d.publicKey);
-          else if (d.protocol === 'xray' && d.uuid) await sshRevokeXray(server, d.uuid);
-          repo.markDeviceRevokeConfirmed(d.id, forCleanup);
-        } catch {
-          /* сервер снова недоступен — оставим pending до следующего цикла */
-        }
-      }
+      const pending = repo.listRevokePendingDevices();
+      const done = await revokeOnServers(pending);
+      // Намерение закодировано в pending: 1 → чистить (revoked_at), 2 → приостановка
+      // (подтверждаем отзыв, но запись храним до реактивации).
+      for (const d of pending) if (done.has(d.id)) repo.markDeviceRevokeConfirmed(d.id, d.pending === 1);
     } catch (e) {
       repo.addJobError('панель', `Повтор отложенных отзывов: ${e instanceof Error ? e.message : 'ошибка'}`);
     }
@@ -264,22 +264,18 @@ export async function syncAllServers(): Promise<void> {
     try {
       const days = Number(repo.getSettings()?.inactiveDisableDays ?? 0);
       if (days > 0) {
-        for (const d of repo.disableInactiveDevices(days)) {
-          const server = repo.getServer(d.serverId);
-          // Сервер недоступен — оставляем как revoke_pending=1: retry-проход добьёт
-          // отзыв позже, а запись не удалится, пока он не подтверждён.
-          if (!server || !(await sshHasSshAccess(server.id))) continue;
-          try {
-            if (d.protocol === 'amneziawg' && d.publicKey) await sshRevokeAwg(server, d.publicKey);
-            else if (d.protocol === 'xray' && d.uuid) await sshRevokeXray(server, d.uuid);
-            repo.markDeviceRevokeConfirmed(d.id, true); // подтверждён → revoked_at, автоочистка через grace
-          } catch {
-            /* сервер недоступен — останется revoke_pending, retry-проход повторит */
-          }
-        }
+        // Сервер недоступен — останется revoke_pending=1: retry-проход добьёт отзыв позже, а
+        // запись не удалится, пока он не подтверждён.
+        for (const id of await revokeOnServers(repo.disableInactiveDevices(days))) repo.markDeviceRevokeConfirmed(id, true);
       }
     } catch (e) {
       repo.addJobError('панель', `Автоотключение устройств: ${e instanceof Error ? e.message : 'ошибка'}`);
+    }
+    // Люди без подключений и попыток дольше настроенного срока: предупреждение, затем удаление.
+    try {
+      await cleanupInactiveUsers();
+    } catch (e) {
+      repo.addJobError('панель', `Автоочистка людей: ${e instanceof Error ? e.message : 'ошибка'}`);
     }
     for (const s of repo.listServers()) {
       if (s.detached) continue; // endpoint сохранён, физического сервера нет — sync пропускает
@@ -316,7 +312,7 @@ export async function syncAllServers(): Promise<void> {
         logSyncError(s.name, s.id, 'Сбор данных', e);
       }
       if (col.metrics) {
-        repo.recordServerMetrics(s.id, col.metrics);
+        repo.recordServerMetrics(s.id, col.metrics, METRICS_GAP_MIN);
         await checkLoadAlerts(s.name, s.id, col.metrics);
       }
 
@@ -513,21 +509,20 @@ export async function syncAllServers(): Promise<void> {
     // тем же ключом — клиентский .conf работает без изменений, reissue не нужен.
     try {
       const quotaBlockedUsers = new Set<string>();
-      for (const d of repo.listDevicesToBlockForQuota()) {
-        const server = repo.getServer(d.serverId);
-        if (!server || !(await sshHasSshAccess(server.id))) continue; // недоступен — повторим в след. цикле
-        const row = repo.getDeviceRow(d.id);
-        try {
-          if (d.protocol === 'amneziawg' && row?.public_key) await sshRevokeAwg(server, row.public_key);
-          else if (d.protocol === 'xray' && row?.uuid) await sshRevokeXray(server, row.uuid);
-          repo.setQuotaBlocked(d.id, true);
-          // Человеку надо сказать, почему у него перестало работать. Для AmneziaWG это
-          // особенно важно: пир просто исчезает с сервера, клиент никакой ошибки не
-          // показывает — со стороны это выглядит как «VPN сломался сам по себе».
-          if (d.userId) quotaBlockedUsers.add(d.userId);
-        } catch {
-          /* сервер недоступен — оставим quota_blocked=0, повторим */
-        }
+      const toBlock = repo.listDevicesToBlockForQuota().filter((d) => !!repo.getServer(d.serverId));
+      const blocked = await revokeOnServers(
+        toBlock.map((d) => {
+          const row = repo.getDeviceRow(d.id);
+          return { ...d, uuid: row?.uuid ?? null, publicKey: row?.public_key ?? null };
+        }),
+      );
+      for (const d of toBlock) {
+        if (!blocked.has(d.id)) continue; // сервер недоступен — quota_blocked=0, повторим
+        repo.setQuotaBlocked(d.id, true);
+        // Человеку надо сказать, почему у него перестало работать. Для AmneziaWG это
+        // особенно важно: пир просто исчезает с сервера, клиент никакой ошибки не
+        // показывает — со стороны это выглядит как «VPN сломался сам по себе».
+        if (d.userId) quotaBlockedUsers.add(d.userId);
       }
       // Восстановление: пользователь снова под лимитом → возвращаем снятые пиры на сервер.
       const restore = repo.listDevicesToRestoreFromQuota();
@@ -556,7 +551,8 @@ export async function syncAllServers(): Promise<void> {
       // Ключ хранит последний порог, о котором предупредили.
       const LOW_THRESHOLDS = [10, 5, 2, 1]; // проценты остатка, от мягкого к срочному
       for (const u of repo.listUsersLowOnTraffic(0.1)) {
-        const key = `low-traffic:${u.id}:${u.limitGb}`;
+        // Помесячный лимит каждый месяц начинается заново — и предупреждения вместе с ним.
+        const key = `low-traffic:${u.id}:${u.limitGb}${u.monthly ? `:${repo.monthKey()}` : ''}`;
         const leftGb = Math.max(0, u.limitGb - u.usedGb);
         const leftPct = u.limitGb > 0 ? (leftGb / u.limitGb) * 100 : 0;
         // Самый низкий (самый срочный) уже пройденный порог.
@@ -580,10 +576,33 @@ export async function syncAllServers(): Promise<void> {
         );
       }
 
+      // Срок скоро закончится — предупреждаем один раз на каждую дату окончания.
+      for (const u of repo.listUsersExpiringSoon(3)) {
+        const key = `expiring:${u.id}`;
+        if (getSetting<string>(key, '') === u.expiresAt) continue;
+        setSetting(key, u.expiresAt);
+        const c = contactFor(u.id);
+        await notifyUser(
+          u.id,
+          `Срок доступа заканчивается ${new Date(u.expiresAt).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })} (МСК).\n\n` +
+            `После этого VPN перестанет работать, пока срок не продлят. ${c ? `Написать администратору: ${c.url.replace(/^mailto:/, '')}` : 'Обратитесь к администратору.'}`,
+        );
+      }
+
       // Отправляем по одному сообщению на человека, а не на каждое устройство.
       for (const userId of quotaBlockedUsers) {
         const u = repo.getUser(userId);
         if (!u) continue;
+        const stop = accessStop(u);
+        if (stop?.type === 'expired') {
+          const c = contactFor(userId);
+          await notifyUser(
+            userId,
+            `${stop.title}. ${stop.text}\n\nVPN приостановлен. ${c ? `Написать администратору: ${c.url.replace(/^mailto:/, '')}` : 'Обратитесь к администратору.'} ` +
+              'Когда срок продлят, всё заработает само — перевыпускать и настраивать ничего не нужно.',
+          );
+          continue;
+        }
         const limit = u.trafficLimitGb ?? 0;
         const restores = u.resetPolicy === 'monthly';
         await notifyUser(

@@ -103,6 +103,11 @@ export function ServerWizard() {
   // id уже созданного сервера: при повторе установки после ошибки НЕ создаём
   // дубль — переиспользуем существующий сервер и повторяем только провижининг.
   const createdIdRef = useRef<string | null>(null);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   const components = (): Component[] => {
     const out: Component[] = [];
@@ -158,15 +163,33 @@ export function ServerWizard() {
           const srv = await addServer(buildInput());
           createdIdRef.current = srv.id;
           srvId = srv.id;
+        } else {
+          // Повтор после ошибки: в форме могли исправить пароль, порт или имя — берём новое,
+          // иначе установка снова шла бы со старым неверным паролем.
+          const inp = buildInput();
+          await api.editServer(srvId, {
+            name: inp.name, country: inp.country, flagEmoji: inp.flagEmoji, vpnHost: inp.vpnHost,
+            sshHost: inp.host, sshPort: inp.sshPort, sshUser: inp.sshUser, ...(inp.secret ? { secret: inp.secret } : {}),
+          });
         }
         const sshGuard = guardBf || guardList.length ? { bruteforce: guardBf, allow: guardList } : undefined;
         await api.provisionServer(srvId, components(), { portXray: Number(portXray) || undefined, portAwg: Number(portAwg) || undefined }, { sshGuard }); // запуск (асинхронно на сервере)
         const started = Date.now();
         let lastMsg = '';
+        let pollFails = 0;
         for (;;) {
           await sleep(5000);
-          if (Date.now() - started > 8 * 60 * 1000) throw new Error('Установка заняла слишком долго — проверьте сервер.');
-          const st = await api.provisionStatus(srvId);
+          if (!aliveRef.current) return; // ушли со страницы — установка на сервере идёт дальше
+          if (Date.now() - started > 12 * 60 * 1000) throw new Error('Установка заняла слишком долго — проверьте сервер.');
+          let st: Awaited<ReturnType<typeof api.provisionStatus>>;
+          try {
+            st = await api.provisionStatus(srvId);
+            pollFails = 0;
+          } catch (e) {
+            // Разовый сбой связи с панелью — не ошибка установки: спрашиваем ещё.
+            if (++pollFails > 10) throw e;
+            continue;
+          }
           if (st.message && st.message !== lastMsg) {
             lastMsg = st.message;
             setLog((prev) => [...prev, st.message]);

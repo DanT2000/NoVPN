@@ -70,6 +70,6 @@ test('server.json: api-inbound статистики и sniffing на месте'
   const api = cfg.inbounds.find((i: any) => i.tag === 'api');
   assert.equal(api.listen, '127.0.0.1');
   assert.equal(api.port, 10085);
-  assert.deepEqual(cfg.api.services, ['StatsService']);
+  assert.deepEqual(cfg.api.services, ['StatsService', 'HandlerService']);
   assert.ok(cfg.policy.levels['0'].statsUserUplink && cfg.policy.levels['0'].statsUserDownlink);
 });

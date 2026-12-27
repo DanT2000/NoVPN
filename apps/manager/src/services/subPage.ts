@@ -235,3 +235,52 @@ export function renderSubPage(opts: {
 </script>
 </body></html>`;
 }
+
+/** Страница вместо подключения: доступ закрыт. Причина, что делать и (если админ указал,
+ *  куда писать) кнопка. Без ссылок и серверов — подключаться сейчас нечем. */
+export function renderStopPage(d: {
+  appName: string;
+  userName: string;
+  stop: { type: string; title: string; text: string };
+  contact: { url: string; label: string; hint: string } | null;
+}): string {
+  const icon = Array.from(d.stop.title)[0] ?? '⛔';
+  const title = d.stop.title.replace(/^\S+\s+/, '');
+  const back =
+    d.stop.type === 'disabled'
+      ? ''
+      : '<p class="note">Когда доступ продлят, всё заработает само: приложение и ссылка остаются прежними, настраивать заново ничего не нужно.</p>';
+  return `<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>${esc(title)} — ${esc(d.appName)}</title>
+<style>
+  :root{--bg:#0f1115;--card:#171a21;--tx:#e8eaed;--mut:#9aa1ad;--acc:#4c8dff;--bd:#272c36}
+  @media (prefers-color-scheme: light){:root{--bg:#f4f5f7;--card:#fff;--tx:#14161a;--mut:#666e7a;--bd:#e2e5ea}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--tx);
+       font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px 16px}
+  .card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:28px 22px;text-align:center}
+  .ico{font-size:40px;line-height:1}
+  h1{font-size:21px;margin:14px 0 6px}
+  p{margin:0 0 6px}
+  .note{color:var(--mut);font-size:13px;margin-top:14px}
+  .btn{display:block;margin-top:18px;background:var(--acc);color:#fff;border-radius:10px;padding:13px;font-weight:600;text-decoration:none}
+  .who{color:var(--mut);font-size:13px;margin-top:18px}
+</style></head><body>
+<div class="card">
+  <div class="ico">${esc(icon)}</div>
+  <h1>${esc(title)}</h1>
+  <p>${esc(d.stop.text)}</p>
+  ${
+    d.contact
+      ? `<a class="btn" href="${esc(d.contact.url)}" rel="noopener">${esc(d.contact.label)}</a><p class="note">${esc(d.contact.hint)}</p>`
+      : '<p>Обратитесь к администратору.</p>'
+  }
+  ${back}
+  <p class="who">${esc(d.appName)} · доступ для «${esc(d.userName)}»</p>
+</div>
+</body></html>`;
+}
